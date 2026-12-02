@@ -2956,7 +2956,7 @@ def attendance_history():
         params.append(session["user_id"])
     year = request.args.get("year", "").strip()
     session_type = request.args.get("session_type", "").strip()
-    semester = request.args.get("semester", type=int) or 0
+    semester_mode, semester = parse_semester_filter(request.args.get("semester", ""))
     batch = request.args.get("batch", "").strip()
     subject_id = request.args.get("subject_id", type=int)
     from_date = request.args.get("from_date", "").strip(); to_date = request.args.get("to_date", "").strip()
@@ -3092,6 +3092,59 @@ def student_promotion():
     db.close(); return render_template("promotion.html",years=YEAR_OPTIONS,current_ay=current_ay,counts=counts,history=history,semesters_by_year=SEMESTERS_BY_YEAR)
 
 
+def attendance_on_condition(on_condition):
+    """For queries that read attendance rows without the students table (teacher names, teacher status)."""
+    return on_condition.replace("a.subject_id IN (SELECT cs.id FROM subjects cs WHERE cs.year=s.year AND cs.semester=s.semester)",
+                                "a.subject_id IN (SELECT cs.id FROM subjects cs WHERE EXISTS (SELECT 1 FROM students st WHERE st.id=a.student_id AND st.year=cs.year AND st.semester=cs.semester))")
+
+
+def subject_on_condition(on_condition):
+    """The per-subject summary has no student alias, so the 'current semester' test is written against the subject."""
+    return on_condition.replace("a.subject_id IN (SELECT cs.id FROM subjects cs WHERE cs.year=s.year AND cs.semester=s.semester)",
+                                "EXISTS (SELECT 1 FROM students st WHERE st.id=a.student_id AND st.year=sub.year AND st.semester=sub.semester)")
+
+
+def parse_semester_filter(raw):
+    """Report semester filter: '' = each student's CURRENT semester (default), 'all' (or '0') = every semester,
+    '5' = that semester. Returns (mode, number)."""
+    raw = (raw or "").strip().lower()
+    if raw in ("", "current"):
+        return "current", 0
+    if raw in ("all", "0"):
+        return "all", 0
+    try:
+        n = int(raw)
+        return ("number", n) if 1 <= n <= 8 else ("current", 0)
+    except ValueError:
+        return "current", 0
+
+
+def semester_on_clause(mode, sem, year=""):
+    """SQL (students alias s, attendance alias a) that keeps only the attendance of the chosen semester.
+    'current' = subjects of the student's present year and semester, so a newly promoted student starts again from 0."""
+    if mode == "current":
+        return "a.subject_id IN (SELECT cs.id FROM subjects cs WHERE cs.year=s.year AND cs.semester=s.semester)", []
+    if mode == "number":
+        if year:
+            return "a.subject_id IN (SELECT id FROM subjects WHERE semester=? AND year=?)", [sem, year]
+        return "a.subject_id IN (SELECT id FROM subjects WHERE semester=?)", [sem]
+    return None, []
+
+
+def semester_student_clause(mode, sem, year):
+    """Which students are listed. For an older semester, students who moved on to the next year still appear."""
+    if not year:
+        return None, []
+    if mode == "number":
+        return ("(s.year=? OR s.id IN (SELECT a2.student_id FROM attendance a2 JOIN subjects sb ON sb.id=a2.subject_id "
+                "WHERE sb.year=? AND sb.semester=?))", [year, year, sem])
+    return "s.year=?", [year]
+
+
+def semester_label(mode, sem):
+    return "Current semester" if mode == "current" else ("All semesters" if mode == "all" else f"Semester {sem}")
+
+
 @app.route("/reports")
 @login_required
 @staff_required
@@ -3099,7 +3152,7 @@ def reports():
     db = get_db(); subjects = teacher_or_admin_subjects(db); students = db.execute("SELECT * FROM students").fetchall()
     subject_id = request.args.get("subject_id", type=int); student_id = request.args.get("student_id", type=int)
     year = request.args.get("year", "")
-    semester = request.args.get("semester", type=int) or 0
+    semester_mode, semester = parse_semester_filter(request.args.get("semester", ""))
     session_type = request.args.get("session_type", "")
     batch = request.args.get("batch", "")
     if session_type not in ("", "Lecture", "Practical"):
@@ -3109,7 +3162,15 @@ def reports():
     if session_type != "Practical":
         batch = ""
     from_date = request.args.get("from_date", ""); to_date = request.args.get("to_date", "")
-    subjects = [sub for sub in subjects if (not year or sub["year"]==year) and (not semester or int(sub["semester"] or 0)==semester) and (not session_type or (sub["session_type"] or "Lecture")==session_type)]
+    if semester_mode == "current" and year:
+        pairs = {(r["year"], int(r["semester"] or 0)) for r in db.execute("SELECT DISTINCT year, semester FROM students WHERE year=?", (year,)).fetchall()}
+        subjects = [sub for sub in subjects if (sub["year"], int(sub["semester"] or 0)) in pairs]
+    elif semester_mode == "number":
+        subjects = [sub for sub in subjects if int(sub["semester"] or 0) == semester and (not year or sub["year"] == year)]
+    else:
+        subjects = []   # pick a year and a semester first, then that semester's subjects appear here
+    if session_type:
+        subjects = [sub for sub in subjects if (sub["session_type"] or "Lecture") == session_type]
     if subject_id and (not can_use_subject(db, subject_id) or not any(int(sub["id"]) == int(subject_id) for sub in subjects)):
         subject_id = None; flash("Please select a subject matching the current filters and your assignment.", "error")
     on_where = ["1=1"]; on_params = []
@@ -3117,13 +3178,20 @@ def reports():
     if session.get("role") == "teacher":
         on_where.append("a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"); on_params.append(session["user_id"])
     if subject_id: on_where.append("a.subject_id=?"); on_params.append(subject_id)
-    if semester: on_where.append("a.subject_id IN (SELECT id FROM subjects WHERE semester=?)"); on_params.append(semester)
     if session_type: on_where.append("COALESCE(a.session_type,'Lecture')=?"); on_params.append(session_type)
     if session_type == "Practical" and batch: on_where.append("COALESCE(a.batch,'')=?"); on_params.append(batch)
     if from_date: on_where.append("a.attendance_date>=?"); on_params.append(from_date)
     if to_date: on_where.append("a.attendance_date<=?"); on_params.append(to_date)
     if student_id: student_where.append("s.id=?"); student_params.append(student_id)
-    if year: student_where.append("s.year=?"); student_params.append(year)
+    st_sql, st_params = semester_student_clause(semester_mode, semester, year)
+    if st_sql: student_where.append(st_sql); student_params.extend(st_params)
+    on_where_base, on_params_base = list(on_where), list(on_params)
+    sem_sql, sem_params = semester_on_clause(semester_mode, semester, year)
+    if sem_sql: on_where.append(sem_sql); on_params.extend(sem_params)
+    sem_sql_sub = ("EXISTS (SELECT 1 FROM students st WHERE st.id=a.student_id AND st.year=sub.year AND st.semester=sub.semester)"
+                   if semester_mode == "current" else sem_sql)
+    on_condition_sub = " AND ".join(on_where_base + ([sem_sql_sub] if sem_sql_sub else []))
+    on_params_sub = on_params_base + sem_params
     if session_type == "Practical" and batch: student_where.append("COALESCE(s.batch,'')=?"); student_params.append(batch)
     on_condition = " AND ".join(on_where)
     student_condition = " AND ".join(student_where)
@@ -3140,11 +3208,14 @@ def reports():
     if session.get("role") == "teacher":
         detail_where.append("a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"); detail_params.append(session["user_id"])
     if subject_id: detail_where.append("a.subject_id=?"); detail_params.append(subject_id)
-    if semester: detail_where.append("sub.semester=?"); detail_params.append(semester)
+    if semester_mode == "current": detail_where.append("sub.year=s.year AND sub.semester=s.semester")
+    elif semester_mode == "number":
+        detail_where.append("sub.semester=?"); detail_params.append(semester)
+        if year: detail_where.append("sub.year=?"); detail_params.append(year)
     if session_type: detail_where.append("COALESCE(a.session_type,'Lecture')=?"); detail_params.append(session_type)
     if session_type == "Practical" and batch: detail_where.append("COALESCE(a.batch,'')=?"); detail_params.append(batch)
     if student_id: detail_where.append("a.student_id=?"); detail_params.append(student_id)
-    if year: detail_where.append("s.year=?"); detail_params.append(year)
+    if year and semester_mode != "number": detail_where.append("s.year=?"); detail_params.append(year)
     if from_date: detail_where.append("a.attendance_date>=?"); detail_params.append(from_date)
     if to_date: detail_where.append("a.attendance_date<=?"); detail_params.append(to_date)
     detail_condition = " AND ".join(detail_where)
@@ -3165,14 +3236,14 @@ def reports():
         COALESCE(SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),0) present,
         COALESCE(SUM(CASE WHEN a.status='Absent' THEN 1 ELSE 0 END),0) absent,
         CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END pct
-        FROM subjects sub LEFT JOIN attendance a ON a.subject_id=sub.id AND {on_condition}
+        FROM subjects sub LEFT JOIN attendance a ON a.subject_id=sub.id AND {on_condition_sub}
         WHERE {subject_scope_where}
-        GROUP BY sub.id ORDER BY sub.code""", on_params + subject_scope_params).fetchall()
+        GROUP BY sub.id ORDER BY sub.code""", on_params_sub + subject_scope_params).fetchall()
     for y in YEAR_OPTIONS:
         if y not in years: years.append(y)
     db.close()
     return render_template("reports.html", subjects=subjects, students=students, years=years, summary=summary, detail=detail, subject_summary=subject_summary,
-                           subject_id=subject_id, student_id=student_id, year=year, semester=semester, semesters_by_year=SEMESTERS_BY_YEAR, session_type=session_type, batch=batch, batch_options=["Batch A","Batch B","Batch C","Batch D"], from_date=from_date, to_date=to_date, detail_truncated=detail_truncated)
+                           subject_id=subject_id, student_id=student_id, year=year, semester=semester, semester_mode=semester_mode, semester_param=("" if semester_mode == "current" else ("all" if semester_mode == "all" else str(semester))), semesters_by_year=SEMESTERS_BY_YEAR, session_type=session_type, batch=batch, batch_options=["Batch A","Batch B","Batch C","Batch D"], from_date=from_date, to_date=to_date, detail_truncated=detail_truncated)
 
 
 @app.route("/reports/export.csv")
@@ -3182,7 +3253,7 @@ def export_csv():
     log_activity("Report exported", "CSV attendance report downloaded")
     db = get_db(); subject_id = request.args.get("subject_id", type=int); student_id = request.args.get("student_id", type=int)
     year = request.args.get("year", "")
-    semester = request.args.get("semester", type=int) or 0
+    semester_mode, semester = parse_semester_filter(request.args.get("semester", ""))
     session_type = request.args.get("session_type", "")
     batch = request.args.get("batch", "")
     if session_type not in ("", "Lecture", "Practical"):
@@ -3197,13 +3268,15 @@ def export_csv():
     if session.get("role") != "admin":
         on_where.append("a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"); on_params.append(session["user_id"])
     if subject_id and can_use_subject(db, subject_id): on_where.append("a.subject_id=?"); on_params.append(subject_id)
-    if semester: on_where.append("a.subject_id IN (SELECT id FROM subjects WHERE semester=?)"); on_params.append(semester)
+    sem_sql, sem_params = semester_on_clause(semester_mode, semester, year)
+    if sem_sql: on_where.append(sem_sql); on_params.extend(sem_params)
     if session_type: on_where.append("COALESCE(a.session_type,'Lecture')=?"); on_params.append(session_type)
     if session_type == "Practical" and batch: on_where.append("COALESCE(a.batch,'')=?"); on_params.append(batch)
     if from_date: on_where.append("a.attendance_date>=?"); on_params.append(from_date)
     if to_date: on_where.append("a.attendance_date<=?"); on_params.append(to_date)
     if student_id: student_where.append("s.id=?"); student_params.append(student_id)
-    if year: student_where.append("s.year=?"); student_params.append(year)
+    st_sql, st_params = semester_student_clause(semester_mode, semester, year)
+    if st_sql: student_where.append(st_sql); student_params.extend(st_params)
     if session_type == "Practical" and batch: student_where.append("COALESCE(s.batch,'')=?"); student_params.append(batch)
     on_condition = " AND ".join(on_where)
     student_condition = " AND ".join(student_where)
@@ -3215,7 +3288,7 @@ def export_csv():
         FROM students s LEFT JOIN attendance a ON a.student_id=s.id AND {on_condition}
         WHERE {student_condition}
         GROUP BY s.id""", on_params + student_params).fetchall()
-    subject_summary = db.execute(f"""SELECT sub.code,sub.name,COUNT(a.id) total, COALESCE(SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),0) present, COALESCE(SUM(CASE WHEN a.status='Absent' THEN 1 ELSE 0 END),0) absent, CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END pct FROM subjects sub LEFT JOIN attendance a ON a.subject_id=sub.id AND {on_condition} GROUP BY sub.id ORDER BY sub.code""", on_params).fetchall()
+    subject_summary = db.execute(f"""SELECT sub.code,sub.name,COUNT(a.id) total, COALESCE(SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),0) present, COALESCE(SUM(CASE WHEN a.status='Absent' THEN 1 ELSE 0 END),0) absent, CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END pct FROM subjects sub LEFT JOIN attendance a ON a.subject_id=sub.id AND {subject_on_condition(on_condition)} GROUP BY sub.id ORDER BY sub.code""", on_params).fetchall()
     db.close(); out = io.StringIO(); writer = SafeCsvWriter(csv.writer(out))
     writer.writerow(["SUBJECT-WISE SUMMARY"])
     writer.writerow(["Subject","Total Attendance","Present","Absent","Attendance Percentage"])
@@ -3234,7 +3307,7 @@ def teacher_names_text(rows):
     return ", ".join(dict.fromkeys(names)) or "—"
 
 
-def statement_items(db, student_id, subject_id=None, semester=0, session_type="", batch="", from_date="", to_date="", teacher_id=None):
+def statement_items(db, student_id, subject_id=None, semester=0, semester_mode="current", session_type="", batch="", from_date="", to_date="", teacher_id=None):
     """One student's attendance grouped by subject, for the Attendance Statement PDF.
     Returns (student_row, items). teacher_id limits the result to the subjects assigned to that teacher."""
     student = db.execute("SELECT * FROM students WHERE id=?", (student_id,)).fetchone()
@@ -3245,7 +3318,9 @@ def statement_items(db, student_id, subject_id=None, semester=0, session_type=""
         where.append("a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"); params.append(teacher_id)
     if subject_id:
         where.append("a.subject_id=?"); params.append(subject_id)
-    if semester:
+    if semester_mode == "current":
+        where.append("a.subject_id IN (SELECT id FROM subjects WHERE year=? AND semester=?)"); params.extend([student["year"], student["semester"]])
+    elif semester_mode == "number":
         where.append("a.subject_id IN (SELECT id FROM subjects WHERE semester=?)"); params.append(semester)
     if session_type:
         where.append("COALESCE(a.session_type,'Lecture')=?"); params.append(session_type)
@@ -3286,7 +3361,7 @@ def export_pdf():
     subject_id = request.args.get("subject_id", type=int)
     student_id = request.args.get("student_id", type=int)
     year = request.args.get("year", "")
-    semester = request.args.get("semester", type=int) or 0
+    semester_mode, semester = parse_semester_filter(request.args.get("semester", ""))
     session_type = request.args.get("session_type", "")
     batch = request.args.get("batch", "")
     if session_type not in ("", "Lecture", "Practical"):
@@ -3307,8 +3382,8 @@ def export_pdf():
         on_where.append("a.subject_id=?"); on_params.append(subject_id)
     elif subject_id:
         subject_id = None
-    if semester:
-        on_where.append("a.subject_id IN (SELECT id FROM subjects WHERE semester=?)"); on_params.append(semester)
+    sem_sql, sem_params = semester_on_clause(semester_mode, semester, year)
+    if sem_sql: on_where.append(sem_sql); on_params.extend(sem_params)
     if session_type:
         on_where.append("COALESCE(a.session_type,'Lecture')=?"); on_params.append(session_type)
     if session_type == "Practical" and batch:
@@ -3321,8 +3396,7 @@ def export_pdf():
         student_where.append("s.id=?"); student_params.append(student_id)
     if year:
         student_where.append("s.year=?"); student_params.append(year)
-    if semester:
-        student_where.append("s.semester=?"); student_params.append(semester)
+
     if session_type == "Practical" and batch:
         student_where.append("COALESCE(s.batch,'')=?"); student_params.append(batch)
 
@@ -3331,7 +3405,7 @@ def export_pdf():
     if student_id:
         # A single student was chosen: export that student's own statement (all subjects, or only the chosen subject).
         threshold = attendance_threshold_value(db)
-        student_row, items = statement_items(db, student_id, subject_id=subject_id, semester=semester, session_type=session_type,
+        student_row, items = statement_items(db, student_id, subject_id=subject_id, semester=semester, semester_mode=semester_mode, session_type=session_type,
                                              batch=batch, from_date=from_date, to_date=to_date,
                                              teacher_id=None if session.get("role") == "admin" else session["user_id"])
         db.close()
@@ -3381,16 +3455,16 @@ def export_pdf():
         if subject_row:
             subject_name = f"{subject_row['code']} - {subject_row['name']}"
 
-    teacher_rows = db.execute(f"SELECT DISTINCT u.full_name,u.username FROM attendance a LEFT JOIN users u ON u.id=a.scheduled_teacher_id WHERE {on_condition} AND a.scheduled_teacher_id IS NOT NULL ORDER BY u.full_name,u.username", on_params).fetchall()
-    conducted_rows = db.execute(f"SELECT DISTINCT u.full_name,u.username FROM attendance a LEFT JOIN users u ON u.id=a.conducted_by_teacher_id WHERE {on_condition} AND a.conducted_by_teacher_id IS NOT NULL ORDER BY u.full_name,u.username", on_params).fetchall()
+    teacher_rows = db.execute(f"SELECT DISTINCT u.full_name,u.username FROM attendance a LEFT JOIN users u ON u.id=a.scheduled_teacher_id WHERE {attendance_on_condition(on_condition)} AND a.scheduled_teacher_id IS NOT NULL ORDER BY u.full_name,u.username", on_params).fetchall()
+    conducted_rows = db.execute(f"SELECT DISTINCT u.full_name,u.username FROM attendance a LEFT JOIN users u ON u.id=a.conducted_by_teacher_id WHERE {attendance_on_condition(on_condition)} AND a.conducted_by_teacher_id IS NOT NULL ORDER BY u.full_name,u.username", on_params).fetchall()
     scheduled_teacher_text = teacher_names_text(teacher_rows)
     conducted_teacher_text = teacher_names_text(conducted_rows)
-    status_rows = db.execute(f"SELECT DISTINCT COALESCE(a.teacher_status,'Scheduled teacher present') teacher_status FROM attendance a WHERE {on_condition} ORDER BY teacher_status", on_params).fetchall()
+    status_rows = db.execute(f"SELECT DISTINCT COALESCE(a.teacher_status,'Scheduled teacher present') teacher_status FROM attendance a WHERE {attendance_on_condition(on_condition)} ORDER BY teacher_status", on_params).fetchall()
     teacher_status_text = ", ".join(r["teacher_status"] for r in status_rows) or "—"
     threshold = attendance_threshold_value(db)
     db.close()
     class_name = year if year else "All Classes"
-    meta = [("Course", "B.Pharm"), ("Year", class_name), ("Semester", f"Semester {semester}" if semester else "All Semesters"),
+    meta = [("Course", "B.Pharm"), ("Year", class_name), ("Semester", semester_label(semester_mode, semester)),
             ("Subject", subject_name), ("Session", session_type or "All"),
             ("Date range", f"{from_date or '—'} to {to_date or '—'}")]
     if subject_id:
@@ -3524,7 +3598,7 @@ def export_xlsx():
         return Response("Excel export is not installed on this server.", status=500, mimetype="text/plain")
     db = get_db(); subject_id=request.args.get("subject_id", type=int); student_id=request.args.get("student_id", type=int)
     year=request.args.get("year", "")
-    semester=request.args.get("semester", type=int) or 0
+    semester_mode, semester = parse_semester_filter(request.args.get("semester", ""))
     session_type=request.args.get("session_type", "")
     batch=request.args.get("batch", "")
     if session_type not in ("", "Lecture", "Practical"):
@@ -3537,13 +3611,15 @@ def export_xlsx():
     if session.get("role") != "admin": on_where.append("a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"); on_params.append(session["user_id"])
     if subject_id and can_use_subject(db, subject_id): on_where.append("a.subject_id=?"); on_params.append(subject_id)
     elif subject_id: subject_id=None
-    if semester: on_where.append("a.subject_id IN (SELECT id FROM subjects WHERE semester=?)"); on_params.append(semester)
+    sem_sql, sem_params = semester_on_clause(semester_mode, semester, year)
+    if sem_sql: on_where.append(sem_sql); on_params.extend(sem_params)
     if session_type: on_where.append("COALESCE(a.session_type,'Lecture')=?"); on_params.append(session_type)
     if session_type == "Practical" and batch: on_where.append("COALESCE(a.batch,'')=?"); on_params.append(batch)
     if from_date: on_where.append("a.attendance_date>=?"); on_params.append(from_date)
     if to_date: on_where.append("a.attendance_date<=?"); on_params.append(to_date)
     if student_id: student_where.append("s.id=?"); student_params.append(student_id)
-    if year: student_where.append("s.year=?"); student_params.append(year)
+    st_sql, st_params = semester_student_clause(semester_mode, semester, year)
+    if st_sql: student_where.append(st_sql); student_params.extend(st_params)
     if session_type == "Practical" and batch: student_where.append("COALESCE(s.batch,'')=?"); student_params.append(batch)
     subject_name = "All Subjects"
     if subject_id:
@@ -3556,7 +3632,7 @@ def export_xlsx():
         FROM students s LEFT JOIN attendance a ON a.student_id=s.id AND {' AND '.join(on_where)}
         WHERE {' AND '.join(student_where)} GROUP BY s.id""", on_params+student_params).fetchall()
     rows = sorted(rows, key=_prn_sort_key)
-    subject_summary = db.execute(f"""SELECT sub.code,sub.name,COUNT(a.id) total, COALESCE(SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),0) present, COALESCE(SUM(CASE WHEN a.status='Absent' THEN 1 ELSE 0 END),0) absent, CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END pct FROM subjects sub LEFT JOIN attendance a ON a.subject_id=sub.id AND {' AND '.join(on_where)} GROUP BY sub.id ORDER BY sub.code""", on_params).fetchall()
+    subject_summary = db.execute(f"""SELECT sub.code,sub.name,COUNT(a.id) total, COALESCE(SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),0) present, COALESCE(SUM(CASE WHEN a.status='Absent' THEN 1 ELSE 0 END),0) absent, CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END pct FROM subjects sub LEFT JOIN attendance a ON a.subject_id=sub.id AND {subject_on_condition(' AND '.join(on_where))} GROUP BY sub.id ORDER BY sub.code""", on_params).fetchall()
     db.close()
     wb=Workbook(); ws=wb.active; ws.title="Attendance Summary"
     sws=wb.create_sheet("Subject Summary")
@@ -3579,7 +3655,7 @@ def export_xlsx():
     ws["B3"].font = Font(size=12)
     ws["B3"].alignment = Alignment(horizontal="left", vertical="center")
     ws.merge_cells("B4:I4")
-    ws["B4"] = f"Class: {year if year else 'All Classes'} | Semester: {('Semester '+str(semester)) if semester else 'All Semesters'}"
+    ws["B4"] = f"Class: {year if year else 'All Classes'} | Semester: {semester_label(semester_mode, semester)}"
     ws["B4"].font = Font(size=12)
     ws["B4"].alignment = Alignment(horizontal="left", vertical="center")
     filter_text = [f"Session: {session_type or 'All'}"]
@@ -4092,6 +4168,8 @@ def load_student_for_report(db, student_id):
         params.append(session["user_id"])
         teacher_where = " AND sub.year=?"
         params.append(student["year"])
+    teacher_where += " AND sub.year=? AND sub.semester=?"
+    params.extend([student["year"], student["semester"]])
     rows = db.execute(f"""SELECT sub.id, sub.code, sub.name, COALESCE(sub.semester,1) semester,
             COUNT(a.id) total,
             COALESCE(SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),0) present
@@ -4239,9 +4317,9 @@ def low_attendance():
     except Exception:
         threshold = 75.0
     year = request.args.get("year", "").strip()
-    params, join_extra, where = [], "", ["s.blocked=0"]
+    params, join_extra, where = [], " AND a.subject_id IN (SELECT cs.id FROM subjects cs WHERE cs.year=s.year AND cs.semester=s.semester)", ["s.blocked=0"]
     if session.get("role") == "teacher":
-        join_extra = " AND a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"
+        join_extra += " AND a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"
         params.append(session["user_id"])
     if year:
         where.append("s.year=?")
