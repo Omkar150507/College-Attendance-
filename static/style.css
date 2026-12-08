@@ -15,7 +15,7 @@
 
 /* ===== Professional refresh ===== */
 :root{--brand:#0a6bd6;--brand-dark:#0a5cb8;--navy:#073b70}
-body{font-family:Poppins,Georgia,"Times New Roman",serif;font-size:15px;line-height:1.5}
+body{font-family:Times New Roman,Georgia,"Times New Roman",serif;font-size:15px;line-height:1.5}
 svg.ic{display:inline-block;vertical-align:middle;flex:none}
 .button svg.ic,button svg.ic,a svg.ic{margin-right:6px}
 .nav-item svg.ic,.stat-icon svg.ic,.page-banner-icon svg.ic,.quick-action svg.ic,.notification-btn svg.ic,.menu-toggle svg.ic,.mobile-bottom-nav svg.ic,.sd-chip svg.ic,.sd-scan svg.ic,.password-toggle svg.ic,.topbar-search svg.ic,.login-input-wrap svg.ic,.side-mortar svg.ic{display:block;margin:0}
@@ -92,10 +92,10 @@ label{font-size:13px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 
-/* ===== Navy Ocean colours + Poppins font ===== */
+/* ===== Navy Ocean colours + Times New Roman font ===== */
 :root{--navy:#073b70;--navy2:#05305a;--blue:#0a6bd6;--blue2:#0a5cb8;--ink:#073b70}
-body,input,select,textarea,button{font-family:Poppins,Georgia,"Times New Roman",serif}
-h1,h2,h3,.page-banner h1,.side-brand strong,.topbar-brand strong,.login-hero h1{font-family:Poppins,Georgia,"Times New Roman",serif;letter-spacing:.005em}
+body,input,select,textarea,button{font-family:Times New Roman,Georgia,"Times New Roman",serif}
+h1,h2,h3,.page-banner h1,.side-brand strong,.topbar-brand strong,.login-hero h1{font-family:Times New Roman,Georgia,"Times New Roman",serif;letter-spacing:.005em}
 .topbar{background:linear-gradient(100deg,#073b70 0%,#0a6bd6 100%)}
 .sidebar{background:linear-gradient(180deg,#073b70 0%,#05305a 100%)}
 .nav-item.active{background:linear-gradient(90deg,#0a6bd6,#2a86e8);box-shadow:0 8px 18px rgba(10,107,214,.28);color:#fff}
