@@ -3232,17 +3232,10 @@ def reports():
     if session.get("role") == "teacher":
         subject_scope_where = "sub.id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"
         subject_scope_params = [session["user_id"]]
-    subject_summary = db.execute(f"""SELECT sub.code,sub.name,COUNT(a.id) total,
-        COALESCE(SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END),0) present,
-        COALESCE(SUM(CASE WHEN a.status='Absent' THEN 1 ELSE 0 END),0) absent,
-        CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END pct
-        FROM subjects sub LEFT JOIN attendance a ON a.subject_id=sub.id AND {on_condition_sub}
-        WHERE {subject_scope_where}
-        GROUP BY sub.id ORDER BY sub.code""", on_params_sub + subject_scope_params).fetchall()
     for y in YEAR_OPTIONS:
         if y not in years: years.append(y)
     db.close()
-    return render_template("reports.html", subjects=subjects, students=students, years=years, summary=summary, detail=detail, subject_summary=subject_summary,
+    return render_template("reports.html", subjects=subjects, students=students, years=years, summary=summary, detail=detail,
                            subject_id=subject_id, student_id=student_id, year=year, semester=semester, semester_mode=semester_mode, semester_param=("" if semester_mode == "current" else ("all" if semester_mode == "all" else str(semester))), semesters_by_year=SEMESTERS_BY_YEAR, session_type=session_type, batch=batch, batch_options=["Batch A","Batch B","Batch C","Batch D"], from_date=from_date, to_date=to_date, detail_truncated=detail_truncated)
 
 
