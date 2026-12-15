@@ -2540,6 +2540,173 @@ def edit_student(student_id):
     departments=db.execute("SELECT * FROM departments WHERE active=1 ORDER BY name").fetchall(); db.close(); return render_template("student_form.html", student=student, title="Edit Student", year_options=YEAR_OPTIONS, semesters_by_year=SEMESTERS_BY_YEAR, batch_options=["Batch A","Batch B","Batch C","Batch D"])
 
 
+IMPORT_HEADER_ALIASES = {
+    "prn": {"prn", "prnno", "prnnumber", "rollno", "rollnumber", "roll", "enrollmentno", "enrollment", "regno", "registrationno"},
+    "name": {"name", "studentname", "fullname", "nameofstudent"},
+    "year": {"year", "class", "studentyear"},
+    "semester": {"semester", "sem"},
+    "batch": {"batch", "practicalbatch"},
+    "course": {"course", "program", "programme"},
+}
+IMPORT_MAX_ROWS = 3000
+_YEAR_WORDS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fy": 1, "sy": 2, "ty": 3, "ly": 4}
+
+
+def _import_header_key(value):
+    text = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+    for key, aliases in IMPORT_HEADER_ALIASES.items():
+        if text in aliases:
+            return key
+    return None
+
+
+def _import_cell_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _import_year(value):
+    text = _import_cell_text(value).lower()
+    if not text:
+        return ""
+    for word, number in _YEAR_WORDS.items():
+        if re.search(r"\b" + word, text):
+            return YEAR_OPTIONS[number - 1]
+    match = re.search(r"[1-4]", text)
+    return YEAR_OPTIONS[int(match.group()) - 1] if match else None
+
+
+def _import_batch(value):
+    text = _import_cell_text(value).upper().replace("BATCH", "").strip()
+    return f"Batch {text}" if text in ("A", "B", "C", "D") else ""
+
+
+def _read_import_rows(upload):
+    """Return (rows, error). rows is a list of lists read from the first sheet of an .xlsx file or from a .csv file."""
+    filename = (upload.filename or "").lower()
+    raw = upload.read()
+    if filename.endswith(".csv"):
+        text = raw.decode("utf-8-sig", errors="replace")
+        return [list(r) for r in csv.reader(io.StringIO(text))], None
+    if not filename.endswith((".xlsx", ".xlsm")):
+        return None, "Please upload an Excel file (.xlsx) or a .csv file."
+    if not OPENPYXL_AVAILABLE:
+        return None, "Excel support (openpyxl) is not installed on the server."
+    from openpyxl import load_workbook
+    try:
+        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        sheet = workbook.worksheets[0]
+        return [list(r) for r in sheet.iter_rows(values_only=True)], None
+    except Exception:
+        return None, "The Excel file could not be read. Please save it as .xlsx and try again."
+
+
+@app.route("/students/import/template.xlsx")
+@login_required
+@admin_required
+def students_import_template():
+    if not OPENPYXL_AVAILABLE:
+        flash("Excel support (openpyxl) is not installed on the server.", "error")
+        return redirect(url_for("students_import"))
+    workbook = Workbook(); sheet = workbook.active; sheet.title = "Students"
+    sheet.append(["PRN", "Name", "Year", "Semester", "Batch", "Course"])
+    sheet.append(["2301001", "Example Student One", "1st Year", 1, "Batch A", "B.Pharm"])
+    sheet.append(["2301002", "Example Student Two", "1st Year", 1, "Batch B", "B.Pharm"])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for column, width in zip("ABCDEF", (16, 30, 12, 10, 12, 12)):
+        sheet.column_dimensions[column].width = width
+    out = io.BytesIO(); workbook.save(out)
+    return Response(out.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": "attachment; filename=student_import_template.xlsx"})
+
+
+@app.route("/students/import", methods=["GET", "POST"])
+@login_required
+@admin_required
+def students_import():
+    report = None
+    defaults = {"year": request.form.get("year", "1st Year"), "semester": request.form.get("semester", type=int) or 1, "batch": request.form.get("batch", "")}
+    if request.method == "POST":
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            flash("Please choose an Excel file first.", "error")
+            return render_template("students_import.html", report=None, year_options=YEAR_OPTIONS, semesters_by_year=SEMESTERS_BY_YEAR, batch_options=["Batch A", "Batch B", "Batch C", "Batch D"], defaults=defaults)
+        rows, error = _read_import_rows(upload)
+        if error:
+            flash(error, "error")
+        else:
+            report = _run_student_import(rows, defaults)
+            if report.get("fatal"):
+                flash(report["fatal"], "error"); report = None
+            else:
+                flash(f"{report['added']} student(s) added.", "success" if report["added"] else "error")
+    return render_template("students_import.html", report=report, year_options=YEAR_OPTIONS, semesters_by_year=SEMESTERS_BY_YEAR, batch_options=["Batch A", "Batch B", "Batch C", "Batch D"], defaults=defaults)
+
+
+def _run_student_import(rows, defaults):
+    header_index, columns = None, {}
+    for idx, row in enumerate(rows[:10]):
+        found = {}
+        for col, cell in enumerate(row):
+            key = _import_header_key(cell)
+            if key and key not in found:
+                found[key] = col
+        if "prn" in found and "name" in found:
+            header_index, columns = idx, found
+            break
+    if header_index is None:
+        return {"fatal": "Header row not found. The first row must contain at least the columns PRN and Name (download the template to see the format)."}
+    data_rows = rows[header_index + 1:]
+    if len(data_rows) > IMPORT_MAX_ROWS:
+        return {"fatal": f"Too many rows. Please upload at most {IMPORT_MAX_ROWS} students at a time."}
+
+    default_year = defaults["year"] if defaults["year"] in YEAR_OPTIONS else YEAR_OPTIONS[0]
+    default_semester = defaults["semester"] if defaults["semester"] in SEMESTERS_BY_YEAR[default_year] else SEMESTERS_BY_YEAR[default_year][0]
+    default_batch = defaults["batch"] if defaults["batch"] in ("Batch A", "Batch B", "Batch C", "Batch D") else ""
+
+    def cell(row, key):
+        col = columns.get(key)
+        return row[col] if col is not None and col < len(row) else None
+
+    db = get_db()
+    dept = db.execute("SELECT id FROM departments WHERE active=1 ORDER BY name").fetchone()
+    if not dept:
+        db.close(); return {"fatal": "No active department found. Please create one first."}
+    existing = {str(r["roll_no"]).strip() for r in db.execute("SELECT roll_no FROM students").fetchall()}
+    existing |= {str(r["prn"]).strip() for r in db.execute("SELECT prn FROM students").fetchall() if r["prn"]}
+    added, duplicates, invalid = 0, [], []
+    seen = set()
+    for offset, row in enumerate(data_rows, start=header_index + 2):
+        prn, name = _import_cell_text(cell(row, "prn")), _import_cell_text(cell(row, "name"))
+        if not prn and not name and not any(_import_cell_text(c) for c in row):
+            continue
+        if not prn or not name:
+            invalid.append(f"Row {offset}: PRN and Name are both required."); continue
+        year = _import_year(cell(row, "year")) if _import_cell_text(cell(row, "year")) else default_year
+        if year is None:
+            invalid.append(f"Row {offset} ({prn}): Year '{_import_cell_text(cell(row, 'year'))}' is not valid."); continue
+        sem_text = _import_cell_text(cell(row, "semester"))
+        sem_match = re.search(r"\d+", sem_text)
+        semester = int(sem_match.group()) if sem_match else (default_semester if year == default_year else SEMESTERS_BY_YEAR[year][0])
+        if semester not in SEMESTERS_BY_YEAR[year]:
+            invalid.append(f"Row {offset} ({prn}): Semester {semester} does not belong to {year}."); continue
+        batch_text = _import_cell_text(cell(row, "batch"))
+        batch = _import_batch(batch_text) if batch_text else default_batch
+        course = _import_cell_text(cell(row, "course")) or "B.Pharm"
+        if prn in existing or prn in seen:
+            duplicates.append(f"Row {offset}: {prn} already exists."); continue
+        db.execute("INSERT INTO students(roll_no,prn,name,course,year,semester,division,department_id,batch) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (prn, prn, name, course, year, semester, "A", dept["id"], batch))
+        seen.add(prn); added += 1
+    db.commit(); db.close()
+    log_activity("Import students", f"Excel import: {added} added, {len(duplicates)} duplicates skipped, {len(invalid)} invalid rows")
+    return {"added": added, "duplicates": duplicates, "invalid": invalid}
+
+
 def archive_student(db, student_id, deleted_by):
     """Save a full copy of the student (account, attendance, leaves) so an admin can restore it later."""
     student = db.execute("SELECT * FROM students WHERE id=?", (student_id,)).fetchone()
@@ -2892,9 +3059,8 @@ def take_attendance():
             submitted = []
             changed_statuses = []
             for st in students:
-                att_status = request.form.get(f'status_{st["id"]}')
-                if att_status not in ('Present', 'Absent'):
-                    continue
+                # Only "Present" is marked by the teacher. Every student who is not ticked is saved as Absent.
+                att_status = 'Present' if request.form.get(f'present_{st["id"]}') else 'Absent'
                 prior = db.execute(
                     """SELECT id,status FROM attendance
                        WHERE student_id=? AND subject_id=? AND attendance_date=? AND lecture_no=?""",
