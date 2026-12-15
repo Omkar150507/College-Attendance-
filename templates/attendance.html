@@ -88,16 +88,27 @@ if(btn)btn.addEventListener('click',async()=>{
   if(!f){st.textContent='Pehle photo choose karein.';return;}
   btn.disabled=true;
   try{
-    st.textContent='Photo taiyaar ho rahi hai...';
-    const canvas=await prepare(f);
-    st.textContent='Number padhne wala tool load ho raha hai...';
-    await loadTesseract();
-    const worker=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st.textContent='Numbers padhe ja rahe hain... '+Math.round(m.progress*100)+'%';}});
-    await worker.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:'11'});
-    const {data}=await worker.recognize(canvas);
-    await worker.terminate();
+    let rawText='',method='';
+    try{
+      st.textContent='AI se photo padhi ja rahi hai...';
+      const fd=new FormData();fd.append('photo',f);
+      const r=await fetch('{{ url_for("attendance_read_photo") }}',{method:'POST',body:fd,headers:{'X-CSRFToken':'{{ csrf_token() }}'},credentials:'same-origin'});
+      const j=await r.json().catch(()=>({}));
+      if(r.ok&&Array.isArray(j.numbers)){rawText=j.numbers.join(' ');method='AI';}
+    }catch(e){}
+    if(!method){
+      st.textContent='Photo taiyaar ho rahi hai...';
+      const canvas=await prepare(f);
+      st.textContent='Number padhne wala tool load ho raha hai...';
+      await loadTesseract();
+      const worker=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st.textContent='Numbers padhe ja rahe hain... '+Math.round(m.progress*100)+'%';}});
+      await worker.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:'11'});
+      const {data}=await worker.recognize(canvas);
+      await worker.terminate();
+      rawText=data.text||'';method='OCR';
+    }
     // Match only on the LAST 2 DIGITS of the PRN (a longer number is cut to its last 2 digits, a single digit gets a leading 0).
-    const keys=[...new Set(((data.text||'').match(/\d+/g)||[]).map(n=>n.length===1?'0'+n:n.slice(-2)))];
+    const keys=[...new Set((rawText.match(/\d+/g)||[]).map(n=>n.length===1?'0'+n:n.slice(-2)))];
     const list=cbs();const matched=[],missing=[],ambiguous=[];
     if(document.getElementById('photo_clear').checked)list.forEach(c=>c.checked=false);
     keys.forEach(k=>{
@@ -107,7 +118,7 @@ if(btn)btn.addEventListener('click',async()=>{
       else missing.push(k);
     });
     counts();
-    st.textContent=matched.length+' student(s) ko Present tick laga diya. Neeche list mein check karke Save dabayein.';
+    st.textContent=matched.length+' student(s) ko Present tick laga diya ('+(method==='AI'?'AI se padha':'basic OCR se padha - handwriting par galti ho sakti hai')+'). Neeche list mein check karke Save dabayein.';
     const chip=(n,bad)=>'<span class="photo-chip'+(bad?' bad':'')+'">'+n+'</span>';
     rs.innerHTML=matched.map(c=>'<span class="photo-chip">'+(c.dataset.prn||'').slice(-2)+' · '+c.dataset.name.replace(/</g,'&lt;')+'</span>').join('')
       +(ambiguous.length?'<div style="margin-top:8px" class="muted">Ek se zyada students ke last 2 digit same hain (list mein dekhkar manually tick karein): '+ambiguous.map(n=>chip(n,true)).join('')+'</div>':'')
