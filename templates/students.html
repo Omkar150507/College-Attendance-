@@ -21,7 +21,7 @@
       <div class="student-icon">{{ icon('users', 24) }}</div>
       <div><h1>Student Management</h1><p>Manage students, assign practical batches and keep records organised by PRN.</p></div>
     </div>
-    <a class="button primary add-btn" href="{{ url_for('add_student') }}">＋ Add Student</a>
+    <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="button add-btn" href="{{ url_for('students_import') }}">⬆ Import Excel</a><a class="button primary add-btn" href="{{ url_for('add_student') }}">＋ Add Student</a></div>
   </section>
 
   <section class="student-stats">

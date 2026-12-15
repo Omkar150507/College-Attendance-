@@ -1,0 +1,37 @@
+{% extends "base.html" %}{% block content %}
+<div class="content-wrap">
+<div class="page-banner"><div class="page-banner-icon">{{ icon('users', 26) }}</div><div class="page-banner-copy"><h1>Import Students from Excel</h1><p>Ek hi baar mein poori class ke students add karein. Har student ko manually add karne ki zaroorat nahi.</p></div></div>
+
+<div class="panel" style="max-width:860px;margin:0 auto 16px">
+<h2 style="margin:0 0 8px;color:#173f61;font-size:17px">Excel file ka format</h2>
+<p class="muted" style="margin:0 0 10px">Pehli row mein column names hone chahiye. <b>PRN</b> aur <b>Name</b> zaroori hain, baaki optional hain.</p>
+<div class="table-wrap"><table class="attendance-table"><thead><tr><th>PRN</th><th>Name</th><th>Year</th><th>Semester</th><th>Batch</th><th>Course</th></tr></thead>
+<tbody><tr><td>2301001</td><td>Example Student One</td><td>1st Year</td><td>1</td><td>Batch A</td><td>B.Pharm</td></tr><tr><td>2301002</td><td>Example Student Two</td><td>1st Year</td><td>1</td><td>Batch B</td><td>B.Pharm</td></tr></tbody></table></div>
+<p class="muted" style="margin:10px 0 0">Year, Semester ya Batch khali ho (ya column hi na ho) to neeche diye gaye default values use hongi. Jo PRN pehle se maujood hai woh skip ho jayega.</p>
+<p style="margin:12px 0 0"><a class="button" href="{{ url_for('students_import_template') }}">⬇ Sample Excel template download karein</a></p>
+</div>
+
+<div class="panel" style="max-width:860px;margin:0 auto 16px">
+<form method="post" enctype="multipart/form-data" class="form-grid"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div><label>Default Year</label><select name="year" id="imp_year">{% for y in year_options %}<option value="{{y}}" {% if defaults.year==y %}selected{% endif %}>{{y}}</option>{% endfor %}</select></div>
+<div><label>Default Semester</label><select name="semester" id="imp_sem">{% for y, sems in semesters_by_year.items() %}{% for sem in sems %}<option value="{{sem}}" data-year="{{y}}" {% if defaults.semester==sem %}selected{% endif %}>Semester {{sem}}</option>{% endfor %}{% endfor %}</select></div>
+<div><label>Default Practical Batch</label><select name="batch"><option value="">Not Assigned</option>{% for b in batch_options %}<option value="{{b}}" {% if defaults.batch==b %}selected{% endif %}>{{b}}</option>{% endfor %}</select></div>
+<div><label>Excel file (.xlsx) ya .csv</label><input type="file" name="file" accept=".xlsx,.xlsm,.csv" required></div>
+<div style="grid-column:1/-1;display:flex;gap:10px;justify-content:flex-end"><a class="button" href="{{ url_for('students') }}">Back</a><button class="primary">⬆ Upload & Add Students</button></div>
+</form></div>
+
+{% if report %}
+<div class="panel" style="max-width:860px;margin:0 auto">
+<h2 style="margin:0 0 10px;color:#173f61;font-size:17px">Import Result</h2>
+<p><b style="color:#1d6b47">{{ report.added }}</b> student(s) add ho gaye · <b>{{ report.duplicates|length }}</b> duplicate skip hue · <b style="color:#b83227">{{ report.invalid|length }}</b> row mein galti.</p>
+{% if report.duplicates %}<details style="margin:8px 0"><summary>Skipped (already exist)</summary><ul>{% for m in report.duplicates[:50] %}<li>{{ m }}</li>{% endfor %}{% if report.duplicates|length>50 %}<li>… aur {{ report.duplicates|length-50 }} aur</li>{% endif %}</ul></details>{% endif %}
+{% if report.invalid %}<details open style="margin:8px 0"><summary>Rows jinme galti hai</summary><ul>{% for m in report.invalid[:50] %}<li>{{ m }}</li>{% endfor %}{% if report.invalid|length>50 %}<li>… aur {{ report.invalid|length-50 }} aur</li>{% endif %}</ul></details>{% endif %}
+<a class="button primary" href="{{ url_for('students') }}">Students list dekhein</a>
+</div>
+{% endif %}
+</div>
+<script>
+const iy=document.getElementById('imp_year'),is=document.getElementById('imp_sem');
+function syncImp(){let first=null;[...is.options].forEach(o=>{o.hidden=o.dataset.year!==iy.value;o.disabled=o.hidden;if(!o.hidden&&!first)first=o;});if(is.selectedOptions.length&&is.selectedOptions[0].hidden&&first)is.value=first.value;}
+iy.addEventListener('change',syncImp);syncImp();
+</script>{% endblock %}

@@ -1,4 +1,15 @@
-{% extends "base.html" %}{% block content %}<div class="content-wrap">
+{% extends "base.html" %}{% block content %}<style>
+.present-toggle{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:#29445c;padding:6px 4px}
+.present-toggle input{width:20px;height:20px;accent-color:#1f9d63;cursor:pointer}
+.present-note{margin:10px 0;padding:11px 14px;border-radius:10px;background:#eefaf4;border:1px solid #cfe9db;color:#1d6b47;font-size:13px}
+.present-counter{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:0 0 10px;font-size:13px;color:#4a6176}
+.mini-btn{border:1px solid #cfe0ee;background:#fff;color:#176aa5;border-radius:8px;padding:6px 11px;font-size:12px;font-weight:600;cursor:pointer}
+.photo-box{background:#fffaf0;border:1px solid #f1e0b8;margin:12px 0}
+.photo-box.locked{background:#f6f7f9;border-color:#e3e7ec}
+.photo-chip{display:inline-block;margin:3px 5px 3px 0;padding:4px 9px;border-radius:14px;font-size:12px;background:#eaf8f1;color:#1d6b47}
+.photo-chip.bad{background:#fff1f1;color:#b83227}
+</style>
+<div class="content-wrap">
 <div class="page-banner"><div class="page-banner-icon">{{ icon('check', 26) }}</div><div class="page-banner-copy"><h1>Take Attendance</h1><p>Attendance follows the timetable. Practical sessions are batch-specific; lectures are for the full year.</p></div></div>
 <div class="panel"><form method="get" class="filters">
 <div><label>Select Year</label><select name="year" onchange="this.form.submit()">{% for y in years %}<option value="{{y}}" {% if selected_year==y %}selected{% endif %}>{{y}}</option>{% endfor %}</select></div>
@@ -18,6 +29,89 @@
 <div id="conducted_wrap" style="display:none"><label>Actual / Conducted By</label><select name="conducted_by"><option value="">Select teacher</option>{% for t in teachers %}<option value="{{t.id}}">{{t.name}}</option>{% endfor %}</select></div>
 </div></div>
 <div class="form-grid" style="margin:12px 0"><div><label>Correction reason (required only when changing saved attendance)</label><input type="text" name="correction_reason" maxlength="500" placeholder="e.g. Attendance corrected after register verification"></div></div>
-<div class="table-wrap"><table class="attendance-table"><thead><tr><th>Sr.</th><th>PRN</th><th>Name</th><th>Lecture {{lecture_no}}<br><small>Present / Absent</small></th></tr></thead><tbody>{% for st in students %}<tr><td>{{loop.index}}</td><td>{{st.prn or '—'}}</td><td><strong>{{st.name}}</strong></td><td><label class="radio-inline"><input type="radio" name="status_{{st.id}}" value="Present" {% if existing.get(st.id)=='Present' %}checked{% endif %} required> Present</label><label class="radio-inline"><input type="radio" name="status_{{st.id}}" value="Absent" {% if existing.get(st.id)=='Absent' %}checked{% endif %}> Absent</label></td></tr>{% endfor %}</tbody></table></div><button class="primary full">💾 Save Lecture {{lecture_no}} Attendance</button></form></div>
+<div class="panel photo-box" id="photo_box"><h3>📷 Photo se Present lagayein</h3>
+<p class="muted" id="photo_lock">Pehle upar ke filters (year, subject, date, lecture) select karke <b>Start Time</b> aur <b>End Time</b> bharein. Uske baad photo upload ka option khul jayega.</p>
+<div id="photo_ready" style="display:none">
+<p class="muted">Aisi photo upload karein jisme present students ke numbers likhe hon. Numbers padhkar unke samne Present tick lag jayega. Tick check karke aap Save dabayein.</p>
+<div class="form-grid">
+<div><label>Photo mein numbers kaunse hain?</label><select id="photo_mode"><option value="prn">PRN / Roll number (last digits bhi chalenge)</option><option value="sr">List ka Sr. number</option></select></div>
+<div><label>Photo choose karein</label><input type="file" id="photo_file" accept="image/*"></div>
+</div>
+<label class="radio-inline" style="margin:8px 0"><input type="checkbox" id="photo_clear" checked> Pehle purane ticks hata dein</label>
+<div><button type="button" class="primary" id="photo_btn">Photo se numbers padhein</button></div>
+<div id="photo_preview" style="margin-top:10px"></div><div id="photo_status" class="muted" style="margin-top:8px"></div><div id="photo_result" style="margin-top:8px"></div>
+</div></div>
+<div class="present-note"><b>Sirf Present mark karein.</b> Jin students ko tick nahi karenge woh Save karte hi <b>Absent</b> ho jayenge.</div>
+<div class="present-counter"><span>Present: <b id="cnt_present">0</b></span><span>Absent: <b id="cnt_absent">0</b></span><span>Total: <b id="cnt_total">{{students|length}}</b></span><button type="button" class="mini-btn" id="btn_all">Select all</button><button type="button" class="mini-btn" id="btn_none">Clear all</button></div>
+<div class="table-wrap"><table class="attendance-table"><thead><tr><th>Sr.</th><th>PRN</th><th>Name</th><th>Lecture {{lecture_no}}<br><small>Tick = Present · Untick = Absent</small></th></tr></thead><tbody>{% for st in students %}<tr><td>{{loop.index}}</td><td>{{st.prn or '—'}}</td><td><strong>{{st.name}}</strong></td><td><label class="present-toggle"><input type="checkbox" class="present-cb" name="present_{{st.id}}" value="1" data-prn="{{st.prn or ''}}" data-name="{{st.name}}" data-sr="{{loop.index}}" {% if existing.get(st.id)=='Present' %}checked{% endif %}> <span>Present</span></label></td></tr>{% endfor %}</tbody></table></div><button class="primary full" id="save_btn">💾 Save Lecture {{lecture_no}} Attendance</button></form></div>
 {% elif selected_subject %}<div class="panel"><div class="notice-item"><div class="notice-icon">!</div><div><b>No students found</b><p>{% if session_type=='Practical' %}No students are assigned to {{selected_batch}} in {{selected_year}}.{% else %}No students are registered in {{selected_year}}.{% endif %}</p></div></div></div>{% else %}<div class="panel"><div class="notice-item"><div class="notice-icon">i</div><div><b>Select timetable-linked details</b><p>Choose year, session, batch if practical, subject and date.</p></div></div></div>{% endif %}
-</div><script>function fillTT(el){const o=el.options[el.selectedIndex];if(!o)return;document.getElementById('start_time').value=o.dataset.start||'';document.getElementById('end_time').value=o.dataset.end||'';}function toggleConducted(el){document.getElementById('conducted_wrap').style.display=el.value==='Scheduled teacher present'?'none':'block';}</script>{% endblock %}
+</div><script>
+function fillTT(el){const o=el.options[el.selectedIndex];if(!o)return;document.getElementById('start_time').value=o.dataset.start||'';document.getElementById('end_time').value=o.dataset.end||'';updateGate();}
+function toggleConducted(el){document.getElementById('conducted_wrap').style.display=el.value==='Scheduled teacher present'?'none':'block';}
+(function(){
+const cbs=()=>[...document.querySelectorAll('.present-cb')];
+function counts(){const t=cbs().length,p=cbs().filter(c=>c.checked).length;const set=(i,v)=>{const e=document.getElementById(i);if(e)e.textContent=v};set('cnt_present',p);set('cnt_absent',t-p);set('cnt_total',t);}
+document.addEventListener('change',e=>{if(e.target.classList&&e.target.classList.contains('present-cb'))counts();});
+const all=document.getElementById('btn_all'),none=document.getElementById('btn_none');
+if(all)all.onclick=()=>{cbs().forEach(c=>c.checked=true);counts();};
+if(none)none.onclick=()=>{cbs().forEach(c=>c.checked=false);counts();};
+counts();
+const form=document.getElementById('save_btn')&&document.getElementById('save_btn').form;
+if(form)form.addEventListener('submit',e=>{const t=cbs().length,p=cbs().filter(c=>c.checked).length;if(!confirm('Present: '+p+'  |  Absent: '+(t-p)+'\n\nJo tick nahi hain woh Absent save honge. Save karein?'))e.preventDefault();});
+
+// --- Photo upload is unlocked only after start & end time are filled ---
+const box=document.getElementById('photo_box');
+window.updateGate=function(){
+  if(!box)return;
+  const s=document.getElementById('start_time').value,en=document.getElementById('end_time').value;
+  const ok=!!s&&!!en&&s<en;
+  document.getElementById('photo_ready').style.display=ok?'block':'none';
+  document.getElementById('photo_lock').style.display=ok?'none':'block';
+  box.classList.toggle('locked',!ok);
+};
+['start_time','end_time'].forEach(id=>{const el=document.getElementById(id);if(el){el.addEventListener('input',updateGate);el.addEventListener('change',updateGate);}});
+updateGate();
+
+// --- OCR: runs inside the browser; the photo is NOT uploaded to the server ---
+let tessLoading=null;
+function loadTesseract(){
+  if(window.Tesseract)return Promise.resolve();
+  if(!tessLoading)tessLoading=new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';sc.onload=res;sc.onerror=()=>rej(new Error('OCR library load nahi hui. Internet check karein.'));document.head.appendChild(sc);});
+  return tessLoading;
+}
+function prepare(file){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{const max=2200,sc=Math.min(1,max/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);const x=c.getContext('2d');x.drawImage(img,0,0,c.width,c.height);const d=x.getImageData(0,0,c.width,c.height),a=d.data;for(let i=0;i<a.length;i+=4){let g=0.299*a[i]+0.587*a[i+1]+0.114*a[i+2];g=Math.max(0,Math.min(255,(g-110)*1.6+110));a[i]=a[i+1]=a[i+2]=g;}x.putImageData(d,0,0);res(c);};img.onerror=()=>rej(new Error('Image open nahi hui.'));img.src=URL.createObjectURL(file);});}
+const fileEl=document.getElementById('photo_file');
+if(fileEl)fileEl.addEventListener('change',()=>{const f=fileEl.files[0],pv=document.getElementById('photo_preview');pv.innerHTML='';if(f){const im=document.createElement('img');im.src=URL.createObjectURL(f);im.style.cssText='max-width:220px;max-height:160px;border-radius:10px;border:1px solid #ddd';pv.appendChild(im);}});
+const btn=document.getElementById('photo_btn');
+if(btn)btn.addEventListener('click',async()=>{
+  const f=fileEl.files[0],st=document.getElementById('photo_status'),rs=document.getElementById('photo_result');
+  rs.innerHTML='';
+  if(!f){st.textContent='Pehle photo choose karein.';return;}
+  btn.disabled=true;
+  try{
+    st.textContent='Photo taiyaar ho rahi hai...';
+    const canvas=await prepare(f);
+    st.textContent='Number padhne wala tool load ho raha hai...';
+    await loadTesseract();
+    const worker=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st.textContent='Numbers padhe ja rahe hain... '+Math.round(m.progress*100)+'%';}});
+    await worker.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:'11'});
+    const {data}=await worker.recognize(canvas);
+    await worker.terminate();
+    const mode=document.getElementById('photo_mode').value;
+    const found=[...new Set(((data.text||'').match(/\d+/g)||[]).filter(n=>mode==='sr'?n.length<=3:n.length>=2))];
+    const list=cbs();const matched=[],missing=[];
+    if(document.getElementById('photo_clear').checked)list.forEach(c=>c.checked=false);
+    found.forEach(n=>{
+      let hit=null;
+      if(mode==='sr'){const v=String(parseInt(n,10));hit=list.find(c=>c.dataset.sr===v)||null;}
+      else{hit=list.find(c=>c.dataset.prn===n)||null;if(!hit){const m=list.filter(c=>c.dataset.prn.endsWith(n));if(m.length===1)hit=m[0];}}
+      if(hit){hit.checked=true;if(!matched.includes(hit))matched.push(hit);}else missing.push(n);
+    });
+    counts();
+    st.textContent=matched.length+' student(s) ko Present tick laga diya. Neeche list mein check karke Save dabayein.';
+    rs.innerHTML=matched.map(c=>'<span class="photo-chip">'+c.dataset.sr+'. '+c.dataset.name.replace(/</g,'&lt;')+'</span>').join('')+(missing.length?'<div style="margin-top:8px" class="muted">Match nahi hue (manually tick karein): '+missing.map(n=>'<span class="photo-chip bad">'+n+'</span>').join('')+'</div>':'');
+  }catch(err){st.textContent=err.message||'Photo padhne mein dikkat aayi. Dobara try karein.';}
+  btn.disabled=false;
+});
+})();
+</script>{% endblock %}
