@@ -3097,6 +3097,68 @@ def take_attendance():
     return render_template('attendance.html',subjects=subjects,students=students,years=years,selected_year=selected_year,selected_semester=selected_semester,semesters_by_year=SEMESTERS_BY_YEAR,selected_subject=selected_subject,selected_date=selected_date,existing=existing,lecture_no=lecture_no,lecture_time=lecture_time,session_type=session_type,selected_batch=selected_batch,batch_options=['Batch A','Batch B','Batch C','Batch D'],batch_counts=batch_counts,candidates=candidates,teachers=teachers,day_name=day_name)
 
 
+def _call_claude_vision(jpeg_bytes):
+    """Ask Claude to read the handwritten numbers in a photo. Returns a list of 2-digit strings.
+    Needs the ANTHROPIC_API_KEY environment variable (optional ANTHROPIC_MODEL)."""
+    import urllib.request, urllib.error
+    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("no_key")
+    payload = {
+        "model": os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5",
+        "max_tokens": 400,
+        "messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg_bytes).decode()}},
+            {"type": "text", "text": "This photo shows a handwritten list of student numbers (usually the last 2 digits of a PRN), one number per line. "
+             "Ignore ruled lines, margins, faint or blurred background writing and any words. Read every clearly written number, in order. "
+             "Reply with ONLY JSON in this exact form: {\"numbers\": [\"09\", \"10\"]}. Use 2 digits for each number (add a leading 0 if needed)."}]}],
+    }
+    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(payload).encode(),
+                                 headers={"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        body = json.loads(resp.read().decode())
+    text = "".join(part.get("text", "") for part in body.get("content", []) if part.get("type") == "text")
+    match = re.search(r"\{.*\}", text, re.S)
+    numbers = []
+    if match:
+        try:
+            numbers = json.loads(match.group()).get("numbers", [])
+        except ValueError:
+            numbers = []
+    if not numbers:
+        numbers = re.findall(r"\d+", text)
+    cleaned = []
+    for n in numbers:
+        digits = re.sub(r"\D", "", str(n))
+        if digits:
+            cleaned.append(digits[-2:].zfill(2))
+    return list(dict.fromkeys(cleaned))
+
+
+@app.route("/attendance/read-photo", methods=["POST"])
+@login_required
+@staff_required
+@limiter.limit("30 per hour")
+def attendance_read_photo():
+    upload = request.files.get("photo")
+    if not upload:
+        return {"error": "no_photo"}, 400
+    try:
+        from PIL import Image as PILImage
+        image = PILImage.open(upload.stream); image.load()
+        image = image.convert("RGB"); image.thumbnail((1600, 1600))
+        out = io.BytesIO(); image.save(out, "JPEG", quality=88)
+    except Exception:
+        return {"error": "bad_image"}, 400
+    try:
+        numbers = _call_claude_vision(out.getvalue())
+    except RuntimeError:
+        return {"error": "no_key"}, 503
+    except Exception:
+        return {"error": "ai_failed"}, 502
+    return {"numbers": numbers}
+
+
 @app.route("/attendance/history/add")
 @login_required
 @admin_required
