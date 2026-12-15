@@ -32,8 +32,9 @@
 <div class="panel photo-box" id="photo_box"><h3>📷 Photo se Present lagayein</h3>
 <p class="muted" id="photo_lock">Pehle upar ke filters (year, subject, date, lecture) select karke <b>Start Time</b> aur <b>End Time</b> bharein. Uske baad photo upload ka option khul jayega.</p>
 <div id="photo_ready" style="display:none">
-<p class="muted">Photo mein present students ke <b>PRN ke last 2 digit</b> likhein (jaise <b>24</b>, <b>05</b>). Numbers padhkar unke samne Present tick lag jayega. Tick check karke aap Save dabayein.</p>
+<p class="muted">Aisi photo upload karein jisme present students ke numbers likhe hon. Numbers padhkar unke samne Present tick lag jayega. Tick check karke aap Save dabayein.</p>
 <div class="form-grid">
+<div><label>Photo mein numbers kaunse hain?</label><select id="photo_mode"><option value="auto">Auto (chhota number = Sr., bada = PRN)</option><option value="sr">List ka Sr. number (09, 10, 11...)</option><option value="prn">PRN / Roll number (last digits bhi chalenge)</option></select></div>
 <div><label>Photo choose karein</label><input type="file" id="photo_file" accept="image/*"></div>
 </div>
 <label class="radio-inline" style="margin:8px 0"><input type="checkbox" id="photo_clear" checked> Pehle purane ticks hata dein</label>
@@ -78,7 +79,21 @@ function loadTesseract(){
   if(!tessLoading)tessLoading=new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';sc.onload=res;sc.onerror=()=>rej(new Error('OCR library load nahi hui. Internet check karein.'));document.head.appendChild(sc);});
   return tessLoading;
 }
-function prepare(file){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{const max=2200,sc=Math.min(1,max/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);const x=c.getContext('2d');x.drawImage(img,0,0,c.width,c.height);const d=x.getImageData(0,0,c.width,c.height),a=d.data;for(let i=0;i<a.length;i+=4){let g=0.299*a[i]+0.587*a[i+1]+0.114*a[i+2];g=Math.max(0,Math.min(255,(g-110)*1.6+110));a[i]=a[i+1]=a[i+2]=g;}x.putImageData(d,0,0);res(c);};img.onerror=()=>rej(new Error('Image open nahi hui.'));img.src=URL.createObjectURL(file);});}
+function prepare(file){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>{
+  // Chhoti image (jaise WhatsApp screenshot) ko bada karte hain taaki digits saaf padhe jayein
+  const target=1800,sc=Math.min(4,Math.max(0.5,target/Math.max(img.width,img.height)));
+  const w=Math.round(img.width*sc),h=Math.round(img.height*sc),pad=40;
+  const c=document.createElement('canvas');c.width=w+pad*2;c.height=h+pad*2;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.imageSmoothingQuality='high';x.drawImage(img,pad,pad,w,h);
+  const d=x.getImageData(0,0,c.width,c.height),a=d.data,n=a.length/4,hist=new Array(256).fill(0),gray=new Uint8Array(n);
+  for(let i=0,k=0;i<a.length;i+=4,k++){const g=Math.round(0.299*a[i]+0.587*a[i+1]+0.114*a[i+2]);gray[k]=g;hist[g]++;}
+  // Otsu threshold: background colour (green/white/yellow) kuch bhi ho, text kala aur background safed ho jata hai
+  let sum=0;for(let t=0;t<256;t++)sum+=t*hist[t];let sB=0,wB=0,max=0,th=128;
+  for(let t=0;t<256;t++){wB+=hist[t];if(!wB)continue;const wF=n-wB;if(!wF)break;sB+=t*hist[t];const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)*(mB-mF);if(v>max){max=v;th=t;}}
+  let dark=0;for(let k=0;k<n;k++)if(gray[k]<=th)dark++;
+  const invert=dark>n/2; // agar zyada hissa dark hai to image dark-mode hai, ulta kar do
+  for(let i=0,k=0;i<a.length;i+=4,k++){let v=gray[k]>th?255:0;if(invert)v=255-v;a[i]=a[i+1]=a[i+2]=v;}
+  x.putImageData(d,0,0);URL.revokeObjectURL(img.src);res(c);};img.onerror=()=>rej(new Error('Image open nahi hui.'));img.src=URL.createObjectURL(file);});}
 const fileEl=document.getElementById('photo_file');
 if(fileEl)fileEl.addEventListener('change',()=>{const f=fileEl.files[0],pv=document.getElementById('photo_preview');pv.innerHTML='';if(f){const im=document.createElement('img');im.src=URL.createObjectURL(f);im.style.cssText='max-width:220px;max-height:160px;border-radius:10px;border:1px solid #ddd';pv.appendChild(im);}});
 const btn=document.getElementById('photo_btn');
@@ -88,41 +103,35 @@ if(btn)btn.addEventListener('click',async()=>{
   if(!f){st.textContent='Pehle photo choose karein.';return;}
   btn.disabled=true;
   try{
-    let rawText='',method='';
-    try{
-      st.textContent='AI se photo padhi ja rahi hai...';
-      const fd=new FormData();fd.append('photo',f);
-      const r=await fetch('{{ url_for("attendance_read_photo") }}',{method:'POST',body:fd,headers:{'X-CSRFToken':'{{ csrf_token() }}'},credentials:'same-origin'});
-      const j=await r.json().catch(()=>({}));
-      if(r.ok&&Array.isArray(j.numbers)){rawText=j.numbers.join(' ');method='AI';}
-    }catch(e){}
-    if(!method){
-      st.textContent='Photo taiyaar ho rahi hai...';
-      const canvas=await prepare(f);
-      st.textContent='Number padhne wala tool load ho raha hai...';
-      await loadTesseract();
-      const worker=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st.textContent='Numbers padhe ja rahe hain... '+Math.round(m.progress*100)+'%';}});
-      await worker.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:'11'});
-      const {data}=await worker.recognize(canvas);
-      await worker.terminate();
-      rawText=data.text||'';method='OCR';
-    }
-    // Match only on the LAST 2 DIGITS of the PRN (a longer number is cut to its last 2 digits, a single digit gets a leading 0).
-    const keys=[...new Set((rawText.match(/\d+/g)||[]).map(n=>n.length===1?'0'+n:n.slice(-2)))];
-    const list=cbs();const matched=[],missing=[],ambiguous=[];
+    st.textContent='Photo taiyaar ho rahi hai...';
+    const canvas=await prepare(f);
+    st.textContent='Number padhne wala tool load ho raha hai...';
+    await loadTesseract();
+    const worker=await Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')st.textContent='Numbers padhe ja rahe hain... '+Math.round(m.progress*100)+'%';}});
+    // Comma aur space allowed rakhe hain, warna "09, 10, 11" jud kar ek lamba number ban jata tha
+    await worker.setParameters({tessedit_char_whitelist:'0123456789,. -',tessedit_pageseg_mode:'6',user_defined_dpi:'300'});
+    let {data}=await worker.recognize(canvas);
+    let text=data.text||'';
+    if((text.match(/\d+/g)||[]).length<2){await worker.setParameters({tessedit_pageseg_mode:'11'});const r2=await worker.recognize(canvas);text=r2.data.text||text;}
+    await worker.terminate();
+    const mode=document.getElementById('photo_mode').value;
+    let tokens=(text.match(/\d+/g)||[]);
+    const prnSet=new Set(cbs().map(c=>c.dataset.prn));
+    // Agar commas padhe hi nahi gaye aur number jud gaye (jaise 0910112436), to 2-2 digit mein tod do
+    tokens=tokens.flatMap(n=>(n.length>=4&&n.length%2===0&&!prnSet.has(n)&&!cbs().some(c=>c.dataset.prn.endsWith(n)))?n.match(/\d{2}/g):[n]);
+    const isSr=n=>mode==='sr'||(mode==='auto'&&n.length<=3);
+    const found=[...new Set(tokens.filter(n=>isSr(n)?n.length<=3:n.length>=2))];
+    const list=cbs();const matched=[],missing=[];
     if(document.getElementById('photo_clear').checked)list.forEach(c=>c.checked=false);
-    keys.forEach(k=>{
-      const hits=list.filter(c=>(c.dataset.prn||'').slice(-2)===k);
-      if(hits.length===1){hits[0].checked=true;if(!matched.includes(hits[0]))matched.push(hits[0]);}
-      else if(hits.length>1)ambiguous.push(k);
-      else missing.push(k);
+    found.forEach(n=>{
+      let hit=null;
+      if(isSr(n)){const v=String(parseInt(n,10));hit=list.find(c=>c.dataset.sr===v)||null;}
+      else{hit=list.find(c=>c.dataset.prn===n)||null;if(!hit){const m=list.filter(c=>c.dataset.prn.endsWith(n));if(m.length===1)hit=m[0];}}
+      if(hit){hit.checked=true;if(!matched.includes(hit))matched.push(hit);}else missing.push(n);
     });
     counts();
-    st.textContent=matched.length+' student(s) ko Present tick laga diya ('+(method==='AI'?'AI se padha':'basic OCR se padha - handwriting par galti ho sakti hai')+'). Neeche list mein check karke Save dabayein.';
-    const chip=(n,bad)=>'<span class="photo-chip'+(bad?' bad':'')+'">'+n+'</span>';
-    rs.innerHTML=matched.map(c=>'<span class="photo-chip">'+(c.dataset.prn||'').slice(-2)+' · '+c.dataset.name.replace(/</g,'&lt;')+'</span>').join('')
-      +(ambiguous.length?'<div style="margin-top:8px" class="muted">Ek se zyada students ke last 2 digit same hain (list mein dekhkar manually tick karein): '+ambiguous.map(n=>chip(n,true)).join('')+'</div>':'')
-      +(missing.length?'<div style="margin-top:8px" class="muted">Kisi student se match nahi hue: '+missing.map(n=>chip(n,true)).join('')+'</div>':'');
+    st.textContent=matched.length+' student(s) ko Present tick laga diya. Neeche list mein check karke Save dabayein.';
+    rs.innerHTML=matched.map(c=>'<span class="photo-chip">'+c.dataset.sr+'. '+c.dataset.name.replace(/</g,'&lt;')+'</span>').join('')+(missing.length?'<div style="margin-top:8px" class="muted">Match nahi hue (manually tick karein): '+missing.map(n=>'<span class="photo-chip bad">'+n+'</span>').join('')+'</div>':'');
   }catch(err){st.textContent=err.message||'Photo padhne mein dikkat aayi. Dobara try karein.';}
   btn.disabled=false;
 });
