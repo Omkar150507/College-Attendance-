@@ -25,7 +25,7 @@ CRON_SECRET             Random secret of 16+ characters.
 BACKUP_EMAIL            Where the backup zip is emailed (defaults to ADMIN_EMAIL).
 Schedule a weekly call on cron-job.org: POST (or GET) https://YOUR-SITE.onrender.com/cron/backup
 with header  X-Cron-Key: <CRON_SECRET>   (or ?key=<CRON_SECRET>).
-The same scheduler can also call /health every 5 minutes to keep the free service awake.
+The same scheduler can also call /health?db=1 every 4 minutes to keep the free Render service AND the free Neon database awake (this removes the slow first load).
 
 SECURITY FEATURES
 -----------------

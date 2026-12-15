@@ -1259,6 +1259,18 @@ def internal_error(error):
 
 @app.get("/health")
 def health():
+    # /health         -> light check for Render (no database).
+    # /health?db=1    -> also pings the database; point cron-job.org at this every 4-5 minutes so the
+    #                    free Render service AND the free Neon database both stay awake (no slow first load).
+    if request.args.get("db"):
+        try:
+            db = get_db()
+            try:
+                db.execute("SELECT 1").fetchone()
+            finally:
+                db.close()
+        except Exception:
+            return {"status": "db_error"}, 503
     return {"status": "ok", "service": "Personal Attendance Management"}
 
 
@@ -3058,14 +3070,15 @@ def take_attendance():
             # Detect status changes before writing so an edit cannot bypass the audit trail.
             submitted = []
             changed_statuses = []
+            # One query for every student's existing record (was one query per student = slow on a remote database).
+            prior_map = {r['student_id']: r for r in db.execute(
+                """SELECT id,student_id,status FROM attendance
+                   WHERE subject_id=? AND attendance_date=? AND lecture_no=?""",
+                (selected_subject, selected_date, lecture_no)).fetchall()}
             for st in students:
                 # Only "Present" is marked by the teacher. Every student who is not ticked is saved as Absent.
                 att_status = 'Present' if request.form.get(f'present_{st["id"]}') else 'Absent'
-                prior = db.execute(
-                    """SELECT id,status FROM attendance
-                       WHERE student_id=? AND subject_id=? AND attendance_date=? AND lecture_no=?""",
-                    (st['id'], selected_subject, selected_date, lecture_no)
-                ).fetchone()
+                prior = prior_map.get(st['id'])
                 submitted.append((st, att_status, prior))
                 if prior and prior['status'] != att_status:
                     changed_statuses.append((st, att_status, prior))
@@ -3073,11 +3086,16 @@ def take_attendance():
             if changed_statuses and not correction_reason:
                 flash('Attendance already exists for some students. Enter a correction reason before changing their status; no changes were saved.', 'error')
             else:
+                _cols = "student_id,subject_id,attendance_date,lecture_no,lecture_time,start_time,end_time,session_type,batch,status,marked_by,academic_year,scheduled_teacher_id,conducted_by_teacher_id,teacher_status"
+                _upd = "lecture_time=excluded.lecture_time,start_time=excluded.start_time,end_time=excluded.end_time,session_type=excluded.session_type,batch=excluded.batch,status=excluded.status,marked_by=excluded.marked_by,academic_year=excluded.academic_year,scheduled_teacher_id=excluded.scheduled_teacher_id,conducted_by_teacher_id=excluded.conducted_by_teacher_id,teacher_status=excluded.teacher_status"
+                _acad = current_academic_year_value(db)
+                _rows = [(st['id'], selected_subject, selected_date, lecture_no, f'{start_time}-{end_time}', start_time, end_time, session_type, selected_batch if session_type=='Practical' else '', att_status, session['user_id'], _acad, scheduled, conducted, teacher_status) for st, att_status, prior in submitted]
+                for _i in range(0, len(_rows), 40):   # a few multi-row statements instead of one round trip per student
+                    _chunk = _rows[_i:_i+40]
+                    _ph = ",".join(["(" + ",".join(["?"]*15) + ")"] * len(_chunk))
+                    db.execute(f"INSERT INTO attendance({_cols}) VALUES {_ph} ON CONFLICT(student_id,subject_id,attendance_date,lecture_no) DO UPDATE SET {_upd}",
+                               tuple(v for row in _chunk for v in row))
                 for st, att_status, prior in submitted:
-                    db.execute("""INSERT INTO attendance(student_id,subject_id,attendance_date,lecture_no,lecture_time,start_time,end_time,session_type,batch,status,marked_by,academic_year,scheduled_teacher_id,conducted_by_teacher_id,teacher_status)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        ON CONFLICT(student_id,subject_id,attendance_date,lecture_no) DO UPDATE SET lecture_time=excluded.lecture_time,start_time=excluded.start_time,end_time=excluded.end_time,session_type=excluded.session_type,batch=excluded.batch,status=excluded.status,marked_by=excluded.marked_by,academic_year=excluded.academic_year,scheduled_teacher_id=excluded.scheduled_teacher_id,conducted_by_teacher_id=excluded.conducted_by_teacher_id,teacher_status=excluded.teacher_status""",
-                        (st['id'], selected_subject, selected_date, lecture_no, f'{start_time}-{end_time}', start_time, end_time, session_type, selected_batch if session_type=='Practical' else '', att_status, session['user_id'], current_academic_year_value(db), scheduled, conducted, teacher_status))
                     if prior and prior['status'] != att_status:
                         db.execute("""INSERT INTO attendance_corrections
                             (attendance_id,student_id,subject_id,attendance_date,lecture_no,old_status,new_status,reason,corrected_by)
@@ -3095,68 +3113,6 @@ def take_attendance():
     batch_counts={b:db.execute('SELECT COUNT(*) FROM students WHERE year=? AND batch=?',(selected_year,b)).fetchone()[0] for b in ('Batch A','Batch B','Batch C','Batch D')}
     db.close()
     return render_template('attendance.html',subjects=subjects,students=students,years=years,selected_year=selected_year,selected_semester=selected_semester,semesters_by_year=SEMESTERS_BY_YEAR,selected_subject=selected_subject,selected_date=selected_date,existing=existing,lecture_no=lecture_no,lecture_time=lecture_time,session_type=session_type,selected_batch=selected_batch,batch_options=['Batch A','Batch B','Batch C','Batch D'],batch_counts=batch_counts,candidates=candidates,teachers=teachers,day_name=day_name)
-
-
-def _call_claude_vision(jpeg_bytes):
-    """Ask Claude to read the handwritten numbers in a photo. Returns a list of 2-digit strings.
-    Needs the ANTHROPIC_API_KEY environment variable (optional ANTHROPIC_MODEL)."""
-    import urllib.request, urllib.error
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not key:
-        raise RuntimeError("no_key")
-    payload = {
-        "model": os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5",
-        "max_tokens": 400,
-        "messages": [{"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg_bytes).decode()}},
-            {"type": "text", "text": "This photo shows a handwritten list of student numbers (usually the last 2 digits of a PRN), one number per line. "
-             "Ignore ruled lines, margins, faint or blurred background writing and any words. Read every clearly written number, in order. "
-             "Reply with ONLY JSON in this exact form: {\"numbers\": [\"09\", \"10\"]}. Use 2 digits for each number (add a leading 0 if needed)."}]}],
-    }
-    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(payload).encode(),
-                                 headers={"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        body = json.loads(resp.read().decode())
-    text = "".join(part.get("text", "") for part in body.get("content", []) if part.get("type") == "text")
-    match = re.search(r"\{.*\}", text, re.S)
-    numbers = []
-    if match:
-        try:
-            numbers = json.loads(match.group()).get("numbers", [])
-        except ValueError:
-            numbers = []
-    if not numbers:
-        numbers = re.findall(r"\d+", text)
-    cleaned = []
-    for n in numbers:
-        digits = re.sub(r"\D", "", str(n))
-        if digits:
-            cleaned.append(digits[-2:].zfill(2))
-    return list(dict.fromkeys(cleaned))
-
-
-@app.route("/attendance/read-photo", methods=["POST"])
-@login_required
-@staff_required
-@limiter.limit("30 per hour")
-def attendance_read_photo():
-    upload = request.files.get("photo")
-    if not upload:
-        return {"error": "no_photo"}, 400
-    try:
-        from PIL import Image as PILImage
-        image = PILImage.open(upload.stream); image.load()
-        image = image.convert("RGB"); image.thumbnail((1600, 1600))
-        out = io.BytesIO(); image.save(out, "JPEG", quality=88)
-    except Exception:
-        return {"error": "bad_image"}, 400
-    try:
-        numbers = _call_claude_vision(out.getvalue())
-    except RuntimeError:
-        return {"error": "no_key"}, 503
-    except Exception:
-        return {"error": "ai_failed"}, 502
-    return {"numbers": numbers}
 
 
 @app.route("/attendance/history/add")
