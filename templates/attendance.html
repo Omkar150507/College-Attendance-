@@ -32,9 +32,8 @@
 <div class="panel photo-box" id="photo_box"><h3>📷 Photo se Present lagayein</h3>
 <p class="muted" id="photo_lock">Pehle upar ke filters (year, subject, date, lecture) select karke <b>Start Time</b> aur <b>End Time</b> bharein. Uske baad photo upload ka option khul jayega.</p>
 <div id="photo_ready" style="display:none">
-<p class="muted">Aisi photo upload karein jisme present students ke numbers likhe hon. Numbers padhkar unke samne Present tick lag jayega. Tick check karke aap Save dabayein.</p>
+<p class="muted">Photo mein present students ke <b>PRN ke last 2 digit</b> likhein (jaise <b>24</b>, <b>05</b>). Numbers padhkar unke samne Present tick lag jayega. Tick check karke aap Save dabayein.</p>
 <div class="form-grid">
-<div><label>Photo mein numbers kaunse hain?</label><select id="photo_mode"><option value="prn">PRN / Roll number (last digits bhi chalenge)</option><option value="sr">List ka Sr. number</option></select></div>
 <div><label>Photo choose karein</label><input type="file" id="photo_file" accept="image/*"></div>
 </div>
 <label class="radio-inline" style="margin:8px 0"><input type="checkbox" id="photo_clear" checked> Pehle purane ticks hata dein</label>
@@ -97,19 +96,22 @@ if(btn)btn.addEventListener('click',async()=>{
     await worker.setParameters({tessedit_char_whitelist:'0123456789',tessedit_pageseg_mode:'11'});
     const {data}=await worker.recognize(canvas);
     await worker.terminate();
-    const mode=document.getElementById('photo_mode').value;
-    const found=[...new Set(((data.text||'').match(/\d+/g)||[]).filter(n=>mode==='sr'?n.length<=3:n.length>=2))];
-    const list=cbs();const matched=[],missing=[];
+    // Match only on the LAST 2 DIGITS of the PRN (a longer number is cut to its last 2 digits, a single digit gets a leading 0).
+    const keys=[...new Set(((data.text||'').match(/\d+/g)||[]).map(n=>n.length===1?'0'+n:n.slice(-2)))];
+    const list=cbs();const matched=[],missing=[],ambiguous=[];
     if(document.getElementById('photo_clear').checked)list.forEach(c=>c.checked=false);
-    found.forEach(n=>{
-      let hit=null;
-      if(mode==='sr'){const v=String(parseInt(n,10));hit=list.find(c=>c.dataset.sr===v)||null;}
-      else{hit=list.find(c=>c.dataset.prn===n)||null;if(!hit){const m=list.filter(c=>c.dataset.prn.endsWith(n));if(m.length===1)hit=m[0];}}
-      if(hit){hit.checked=true;if(!matched.includes(hit))matched.push(hit);}else missing.push(n);
+    keys.forEach(k=>{
+      const hits=list.filter(c=>(c.dataset.prn||'').slice(-2)===k);
+      if(hits.length===1){hits[0].checked=true;if(!matched.includes(hits[0]))matched.push(hits[0]);}
+      else if(hits.length>1)ambiguous.push(k);
+      else missing.push(k);
     });
     counts();
     st.textContent=matched.length+' student(s) ko Present tick laga diya. Neeche list mein check karke Save dabayein.';
-    rs.innerHTML=matched.map(c=>'<span class="photo-chip">'+c.dataset.sr+'. '+c.dataset.name.replace(/</g,'&lt;')+'</span>').join('')+(missing.length?'<div style="margin-top:8px" class="muted">Match nahi hue (manually tick karein): '+missing.map(n=>'<span class="photo-chip bad">'+n+'</span>').join('')+'</div>':'');
+    const chip=(n,bad)=>'<span class="photo-chip'+(bad?' bad':'')+'">'+n+'</span>';
+    rs.innerHTML=matched.map(c=>'<span class="photo-chip">'+(c.dataset.prn||'').slice(-2)+' · '+c.dataset.name.replace(/</g,'&lt;')+'</span>').join('')
+      +(ambiguous.length?'<div style="margin-top:8px" class="muted">Ek se zyada students ke last 2 digit same hain (list mein dekhkar manually tick karein): '+ambiguous.map(n=>chip(n,true)).join('')+'</div>':'')
+      +(missing.length?'<div style="margin-top:8px" class="muted">Kisi student se match nahi hue: '+missing.map(n=>chip(n,true)).join('')+'</div>':'');
   }catch(err){st.textContent=err.message||'Photo padhne mein dikkat aayi. Dobara try karein.';}
   btn.disabled=false;
 });
