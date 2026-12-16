@@ -8,6 +8,14 @@
 .photo-box.locked{background:#f6f7f9;border-color:#e3e7ec}
 .photo-chip{display:inline-block;margin:3px 5px 3px 0;padding:4px 9px;border-radius:14px;font-size:12px;background:#eaf8f1;color:#1d6b47}
 .photo-chip.bad{background:#fff1f1;color:#b83227}
+.method-switch{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 4px}
+.method-switch label{flex:1 1 140px;display:flex;align-items:center;justify-content:center;gap:7px;padding:11px 10px;border:2px solid #cfe0ee;border-radius:11px;background:#fff;color:#29445c;font-weight:700;font-size:14px;cursor:pointer;text-align:center}
+.method-switch input{display:none}
+.method-switch label:has(input:checked){border-color:#176aa5;background:#eaf4fc;color:#0f5a8f}
+.type-box{background:#f4faff;border:1px solid #cfe3f3;margin:12px 0}
+.type-row{display:flex;gap:8px;flex-wrap:wrap}.type-row input{flex:1 1 180px;height:44px;border:1px solid #cfe0ef;border-radius:8px;padding:0 12px;font-size:18px;letter-spacing:1px}
+.pick-btn{border:1px solid #cfe0ee;background:#fff;color:#176aa5;border-radius:14px;padding:4px 10px;font-size:12px;margin:3px 5px 3px 0;cursor:pointer}
+.pick-btn.done{background:#eaf8f1;color:#1d6b47;border-color:#bfe5d0}
 </style>
 <div class="content-wrap">
 <div class="page-banner"><div class="page-banner-icon">{{ icon('check', 26) }}</div><div class="page-banner-copy"><h1>Take Attendance</h1><p>Attendance follows the timetable. Practical sessions are batch-specific; lectures are for the full year.</p></div></div>
@@ -25,10 +33,19 @@
 <div class="panel" style="background:#f8fbff;border:1px solid #dceaf7"><h3>Lecture {{lecture_no}}</h3><div class="form-grid">
 <div><label>Scheduled Timetable</label><select name="timetable_id" onchange="fillTT(this)"><option value="">Select scheduled slot</option>{% for t in candidates %}<option value="{{t.id}}" data-start="{{t.start_time}}" data-end="{{t.end_time}}" data-teacher="{{t.teacher_name}}">{{t.start_time}} – {{t.end_time}} · {{t.subject_code}} · {{t.teacher_name}}{% if t.room %} · {{t.room}}{% endif %}</option>{% endfor %}</select></div>
 <div><label>Start Time</label><input type="time" id="start_time" name="start_time" value="{{lecture_time.split('-')[0] if lecture_time and '-' in lecture_time else ''}}"></div><div><label>End Time</label><input type="time" id="end_time" name="end_time" value="{{lecture_time.split('-')[1] if lecture_time and '-' in lecture_time else ''}}"></div>
-<div><label>Teacher Status</label><select name="teacher_status" onchange="toggleConducted(this)"><option>Scheduled teacher present</option><option>Scheduled teacher absent - substitute teacher</option><option>Another teacher conducted the session</option></select></div>
-<div id="conducted_wrap" style="display:none"><label>Actual / Conducted By</label><select name="conducted_by"><option value="">Select teacher</option>{% for t in teachers %}<option value="{{t.id}}">{{t.name}}</option>{% endfor %}</select></div>
 </div></div>
 <div class="form-grid" style="margin:12px 0"><div><label>Correction reason (required only when changing saved attendance)</label><input type="text" name="correction_reason" maxlength="500" placeholder="e.g. Attendance corrected after register verification"></div></div>
+<div class="panel" style="margin:12px 0"><h3 style="margin:0 0 6px">Attendance kaise lena hai?</h3>
+<div class="method-switch" id="method_switch">
+<label><input type="radio" name="att_method" value="photo">📷 Photo attendance</label>
+<label><input type="radio" name="att_method" value="type">⌨️ Type attendance</label>
+<label><input type="radio" name="att_method" value="tick" checked>✅ Tick attendance</label>
+</div></div>
+<div id="method_type" style="display:none"><div class="panel type-box"><h3>⌨️ Type se Present lagayein</h3>
+<p class="muted">Student ke PRN ke <b>last 2 digit</b> likhein (jaise <b>09</b>). Ek saath kai likh sakte hain: <b>09, 10, 36</b>. Jiska PRN in digits pe khatam hoga uska Present tick lag jayega.</p>
+<div class="type-row"><input type="text" id="type_digits" inputmode="numeric" autocomplete="off" placeholder="jaise: 09, 10, 36"><button type="button" class="primary" id="type_add">Present lagayein</button></div>
+<div id="type_status" class="muted" style="margin-top:8px"></div><div id="type_result" style="margin-top:8px"></div></div></div>
+<div id="method_photo" style="display:none">
 <div class="panel photo-box" id="photo_box"><h3>📷 Photo se Present lagayein</h3>
 <p class="muted" id="photo_lock">Pehle upar ke filters (year, subject, date, lecture) select karke <b>Start Time</b> aur <b>End Time</b> bharein. Uske baad photo upload ka option khul jayega.</p>
 <div id="photo_ready" style="display:none">
@@ -42,13 +59,13 @@
 <div id="photo_edit_wrap" style="margin-top:10px"><label style="display:block;font-size:11px;font-weight:700;color:#456580;margin-bottom:4px">Padhe gaye numbers — haath ki likhai mein galti ho sakti hai, yahan sudhaar lein (ya seedha number likhein):</label><input type="text" id="photo_numbers" placeholder="jaise: 9, 10, 11, 36, 58, 59, 60" style="width:100%;height:39px;border:1px solid #cfe0ef;border-radius:7px;padding:0 10px"><button type="button" class="mini-btn" id="photo_apply" style="margin-top:6px">Ye numbers Present lagayein</button></div>
 <div id="photo_preview" style="margin-top:10px"></div><div id="photo_status" class="muted" style="margin-top:8px"></div><div id="photo_result" style="margin-top:8px"></div>
 </div></div>
+</div>
 <div class="present-note"><b>Sirf Present mark karein.</b> Jin students ko tick nahi karenge woh Save karte hi <b>Absent</b> ho jayenge.</div>
 <div class="present-counter"><span>Present: <b id="cnt_present">0</b></span><span>Absent: <b id="cnt_absent">0</b></span><span>Total: <b id="cnt_total">{{students|length}}</b></span><button type="button" class="mini-btn" id="btn_all">Select all</button><button type="button" class="mini-btn" id="btn_none">Clear all</button></div>
 <div class="table-wrap"><table class="attendance-table"><thead><tr><th>Sr.</th><th>PRN</th><th>Name</th><th>Lecture {{lecture_no}}<br><small>Tick = Present · Untick = Absent</small></th></tr></thead><tbody>{% for st in students %}<tr><td>{{loop.index}}</td><td>{{st.prn or '—'}}</td><td><strong>{{st.name}}</strong></td><td><label class="present-toggle"><input type="checkbox" class="present-cb" name="present_{{st.id}}" value="1" data-prn="{{st.prn or ''}}" data-name="{{st.name}}" data-sr="{{loop.index}}" {% if existing.get(st.id)=='Present' %}checked{% endif %}> <span>Present</span></label></td></tr>{% endfor %}</tbody></table></div><button class="primary full" id="save_btn">💾 Save Lecture {{lecture_no}} Attendance</button></form></div>
 {% elif selected_subject %}<div class="panel"><div class="notice-item"><div class="notice-icon">!</div><div><b>No students found</b><p>{% if session_type=='Practical' %}No students are assigned to {{selected_batch}} in {{selected_year}}.{% else %}No students are registered in {{selected_year}}.{% endif %}</p></div></div></div>{% else %}<div class="panel"><div class="notice-item"><div class="notice-icon">i</div><div><b>Select timetable-linked details</b><p>Choose year, session, batch if practical, subject and date.</p></div></div></div>{% endif %}
 </div><script>
 function fillTT(el){const o=el.options[el.selectedIndex];if(!o)return;document.getElementById('start_time').value=o.dataset.start||'';document.getElementById('end_time').value=o.dataset.end||'';updateGate();}
-function toggleConducted(el){document.getElementById('conducted_wrap').style.display=el.value==='Scheduled teacher present'?'none':'block';}
 (function(){
 const cbs=()=>[...document.querySelectorAll('.present-cb')];
 function counts(){const t=cbs().length,p=cbs().filter(c=>c.checked).length;const set=(i,v)=>{const e=document.getElementById(i);if(e)e.textContent=v};set('cnt_present',p);set('cnt_absent',t-p);set('cnt_total',t);}
@@ -126,6 +143,35 @@ function applyNumbers(text){
 }
 const editBox=document.getElementById('photo_numbers'),applyBtn=document.getElementById('photo_apply');
 if(applyBtn)applyBtn.addEventListener('click',()=>applyNumbers(editBox.value));
+
+// ---- Attendance method filter (Photo / Type / Tick) ----
+function setMethod(m){['photo','type'].forEach(k=>{const e=document.getElementById('method_'+k);if(e)e.style.display=(k===m)?'block':'none';});}
+document.querySelectorAll('input[name=att_method]').forEach(r=>r.addEventListener('change',()=>{if(r.checked)setMethod(r.value);}));
+setMethod((document.querySelector('input[name=att_method]:checked')||{}).value||'tick');
+// ---- Type attendance: last 2 digits of PRN ----
+const esc=t=>String(t||'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+const typeIn=document.getElementById('type_digits'),typeBtn=document.getElementById('type_add');
+function typeApply(){
+  const st=document.getElementById('type_status'),rs=document.getElementById('type_result');
+  const toks=(typeIn.value.match(/\d+/g)||[]).map(t=>t.slice(-2).padStart(2,'0'));
+  if(!toks.length){st.textContent='Pehle last 2 digit likhein.';return;}
+  const list=cbs(),done=[],missing=[],multi=[];
+  [...new Set(toks)].forEach(n=>{
+    const m=list.filter(c=>(c.dataset.prn||'').replace(/\D/g,'').slice(-2)===n);
+    if(m.length===1){m[0].checked=true;done.push(m[0]);}
+    else if(m.length>1)multi.push([n,m]);
+    else missing.push(n);
+  });
+  counts();typeIn.value='';typeIn.focus();
+  st.textContent=done.length+' student(s) ko Present lag gaya.'+(multi.length?' Kuch digits ke 1 se zyada student hain, neeche sahi wale ko chunein.':'');
+  let h=done.map(c=>'<span class="photo-chip">'+esc(c.dataset.sr)+'. '+esc(c.dataset.name)+'</span>').join('');
+  multi.forEach(([n,m])=>{h+='<div style="margin-top:8px"><b>'+n+'</b> — kaun sa? '+m.map(c=>'<button type="button" class="pick-btn" data-sr="'+esc(c.dataset.sr)+'">'+esc(c.dataset.sr)+'. '+esc(c.dataset.name)+' ('+esc(c.dataset.prn)+')</button>').join('')+'</div>';});
+  if(missing.length)h+='<div style="margin-top:8px" class="muted">Match nahi hua: '+missing.map(n=>'<span class="photo-chip bad">'+n+'</span>').join('')+'</div>';
+  rs.innerHTML=h;
+  rs.querySelectorAll('.pick-btn').forEach(b=>b.addEventListener('click',()=>{const c=cbs().find(x=>x.dataset.sr===b.dataset.sr);if(c){c.checked=!c.checked;b.classList.toggle('done',c.checked);counts();}}));
+}
+if(typeBtn)typeBtn.addEventListener('click',typeApply);
+if(typeIn)typeIn.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();typeApply();}});
 if(btn)btn.addEventListener('click',async()=>{
   const f=fileEl.files[0],st=document.getElementById('photo_status'),rs=document.getElementById('photo_result');
   rs.innerHTML='';
