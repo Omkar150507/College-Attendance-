@@ -90,8 +90,12 @@ RESET_TOKEN_MAX_AGE = 30 * 60
 # with errors such as: "SSL error: decryption failed or bad record mac".
 PG_POOL = None
 
+_PG_LAST_USED = {}      # id(connection) -> time it was last returned to the pool
+PG_RECHECK_AFTER = float(os.environ.get("DB_RECHECK_AFTER", "20"))   # seconds idle before a connection is test-pinged
+
 def _discard_pg_connection(conn):
     """Return a bad PostgreSQL connection to the pool and force it to close."""
+    _PG_LAST_USED.pop(id(conn), None)
     if conn is None or PG_POOL is None:
         return
     try:
@@ -138,6 +142,11 @@ def get_healthy_pg_connection():
             if getattr(conn, "closed", 0):
                 _discard_pg_connection(conn)
                 continue
+            # Used a moment ago -> it is certainly alive. Skipping the test saves 2 network round trips
+            # to the remote database on every page. (execute() still retries once if it was stale.)
+            if time.time() - _PG_LAST_USED.get(id(conn), 0) < PG_RECHECK_AFTER:
+                conn.autocommit = False
+                return conn
             # A lightweight round-trip detects stale TLS/socket state before the
             # actual application query uses the connection.
             with conn.cursor() as cur:
@@ -259,6 +268,9 @@ def speed_headers(response):
     """Gzip text responses (the reports page can be hundreds of KB) and let browsers keep static files."""
     if request.endpoint == "static":
         response.headers["Cache-Control"] = "public, max-age=604800"
+    elif request.method != "GET" and response.status_code < 400:
+        for _k in [k for k in list(_TTL_CACHE) if k and k[0] == "dash"]:   # data may have changed
+            _TTL_CACHE.pop(_k, None)
     try:
         if request.endpoint == "static" and response.status_code == 200 and response.mimetype in COMPRESSIBLE:
             response.direct_passthrough = False   # static files are streamed; read them so they can be compressed
@@ -704,8 +716,10 @@ class CompatDB:
                 pass
             try:
                 if getattr(conn, "closed", 0):
+                    _PG_LAST_USED.pop(id(conn), None)
                     self.pool.putconn(conn, close=True)
                 else:
+                    _PG_LAST_USED[id(conn)] = time.time()
                     self.pool.putconn(conn)
             except Exception:
                 try:
@@ -772,7 +786,29 @@ def migrate_attendance_for_lectures(db):
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_student_subject_date_lecture ON attendance(student_id,subject_id,attendance_date,lecture_no)")
 
 
+def _schema_signature():
+    """Changes whenever the code or the admin settings change, so setup reruns only after a new deploy."""
+    import hashlib as _h
+    parts = [Path(__file__).read_bytes()]
+    parts += [os.environ.get(k, "").encode() for k in ("ADMIN_USERNAME", "ADMIN_PASSWORD", "ADMIN_NAME", "ADMIN_EMAIL")]
+    return _h.sha1(b"\x00".join(parts)).hexdigest()
+
+
 def init_db():
+    # Cold start used to run ~100 setup statements against the remote database every time Render woke up.
+    # If this exact version already finished setup, skip it (the app then starts several seconds faster).
+    _sig = _schema_signature()
+    _chk = get_db()
+    try:
+        _row = _chk.execute("SELECT value FROM app_settings WHERE key='schema_sig'").fetchone()
+        if _row and _row["value"] == _sig:
+            _chk.close()
+            return
+    except Exception:
+        _chk.rollback()
+    finally:
+        try: _chk.close()
+        except Exception: pass
     db = get_db()
     db.executescript("""
     CREATE TABLE IF NOT EXISTS students (
@@ -1085,6 +1121,7 @@ def init_db():
         ]
         db.executemany("INSERT INTO subjects(code,name,year) VALUES(?,?,?)", [(c,n,"1st Year") for c,n in subjects])
 
+    db.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("schema_sig", _sig))
     db.commit()
     db.close()
 
@@ -2068,9 +2105,14 @@ def delete_timetable(timetable_id):
 def dashboard():
     if session.get("role") == "student":
         return redirect(url_for("student_dashboard"))
+    _dkey = ("dash", session.get("role"), session.get("user_id"), today_ist().isoformat())
+    _dhit = ttl_get(_dkey)
+    if _dhit is not None:          # same numbers for 20 s: no database work at all
+        return render_template("dashboard.html", **_dhit)
     db = get_db()
     today = today_ist().isoformat()
-    total = db.execute("SELECT COUNT(*) c FROM students").fetchone()["c"]
+    year_count_map = {r["year"]: r["c"] for r in db.execute("SELECT year, COUNT(*) c FROM students GROUP BY year").fetchall()}
+    total = sum(year_count_map.values())
     pending = db.execute("SELECT COUNT(*) c FROM users WHERE role='teacher' AND approved=0").fetchone()["c"] if session.get("role") == "admin" else 0
 
     subject_filter = "" if session.get("role") == "admin" else " AND a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?)"
@@ -2085,7 +2127,7 @@ def dashboard():
 
     year_stats=[]
     for y in YEAR_OPTIONS:
-        yr_students = db.execute("SELECT COUNT(*) c FROM students WHERE year=?", (y,)).fetchone()["c"]
+        yr_students = year_count_map.get(y, 0)
         rows = [r for r in today_rows if r["year"] == y]
         p = sum(1 for r in rows if r["status"] == "Present")
         a = sum(1 for r in rows if r["status"] == "Absent")
@@ -2102,15 +2144,13 @@ def dashboard():
     threshold_row = db.execute("SELECT value FROM app_settings WHERE key='attendance_threshold'").fetchone()
     try: threshold = float(threshold_row["value"] if threshold_row and threshold_row["value"] else 75)
     except Exception: threshold = 75
-    low = db.execute("""SELECT s.prn,s.name,s.course,s.year,
-        CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END pct
-        FROM students s LEFT JOIN attendance a ON a.student_id=s.id
-        GROUP BY s.id HAVING (CASE WHEN COUNT(a.id)=0 THEN 0 ELSE ROUND(100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id),1) END) < ?
-        ORDER BY pct ASC, s.name LIMIT 10""", (threshold,)).fetchall()
-    # Overall attendance uses lecture marks, so multiple lectures are counted correctly.
-    avg = db.execute("""SELECT COALESCE(AVG(pct),0) avg_pct FROM (
-        SELECT s.id, CASE WHEN COUNT(a.id)=0 THEN 0 ELSE 100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id) END pct
-        FROM students s LEFT JOIN attendance a ON a.student_id=s.id GROUP BY s.id)""").fetchone()["avg_pct"]
+    # One pass over students/attendance gives both the low-attendance list and the overall average.
+    _pc = db.execute("""SELECT s.prn,s.name,s.course,s.year,
+        CASE WHEN COUNT(a.id)=0 THEN 0 ELSE 100.0*SUM(CASE WHEN a.status='Present' THEN 1 ELSE 0 END)/COUNT(a.id) END pct
+        FROM students s LEFT JOIN attendance a ON a.student_id=s.id GROUP BY s.id""").fetchall()
+    _all = [{"prn": r["prn"], "name": r["name"], "course": r["course"], "year": r["year"], "pct": round(float(r["pct"] or 0), 1), "raw": float(r["pct"] or 0)} for r in _pc]
+    avg = (sum(x["raw"] for x in _all) / len(_all)) if _all else 0
+    low = sorted([x for x in _all if x["pct"] < threshold], key=lambda x: (x["pct"], x["name"] or ""))[:10]
     if session.get("role") == "admin":
         subject_count = db.execute("SELECT COUNT(*) c FROM subjects").fetchone()["c"]
         teacher_count = db.execute("SELECT COUNT(*) c FROM users WHERE role='teacher' AND approved=1").fetchone()["c"]
@@ -2127,8 +2167,10 @@ def dashboard():
         """ + (" AND a.subject_id IN (SELECT subject_id FROM subject_teachers WHERE teacher_id=?) " if session.get('role')=='teacher' else "") + """GROUP BY a.attendance_date, sub.id, sub.code, sub.name, s.year
         ORDER BY a.attendance_date DESC LIMIT 6""", ([session["user_id"]] if session.get('role')=='teacher' else [])).fetchall()
     db.close()
-    return render_template("dashboard.html", total=total, present=present_marks, absent=absent_marks,
+    _ctx = dict(total=total, present=present_marks, absent=absent_marks,
         avg=round(avg or 0,1), low=low, pending=pending, year_stats=year_stats, today=today, today_pct=today_pct, today_marks=total_marks, threshold=threshold, subject_count=subject_count, teacher_count=teacher_count, recent_attendance=recent_attendance)
+    ttl_set(_dkey, _ctx, 20)
+    return render_template("dashboard.html", **_ctx)
 
 
 @app.route("/student/dashboard")
